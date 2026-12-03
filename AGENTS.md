@@ -25,6 +25,13 @@ Change-aware policy updates for computationally efficient reinforcement learning
 - Use unique batch identifiers or timestamps to prevent overwrites. Record configurations, seeds, metrics and failures; do not silently omit failed runs. Human-readable text logs are optional.
 - Keep datasets and generated outputs separate from source code. Discuss repository inclusion of large generated files before committing them.
 
+## Code comments
+- Preserve original comments and experimental logic when adding documentation. Keep comment-only changes free of executable changes, including changes to defaults, training schedules and random number generation.
+- Write beginner-readable comments that explain the purpose of each significant section or function, how its main steps work, and why a choice matters when that is not evident from the code. Use the project's terminology so the implementation can be explained during the academic demonstration.
+- Document meaningful inputs, outputs, assumptions and edge cases where helpful. For experiment infrastructure, explain configuration and run selection, paired run indices, recorded metrics, output files, and how failures and interruptions are handled.
+- Keep comments close to the code they describe. Avoid restating obvious statements. Distinguish current behavior from planned work, and avoid claims that exceed what the code records or what tests established.
+- Verify comment accuracy against the implementation. For comment-only changes, compare executable code with the prior version and confirm the original experiments and their comments are preserved.
+
 ## Documentation and academic integrity
 - README.md is maintained by the user. Do not edit it without explicit permission. Supply verified execution commands and output descriptions for the user to document.
 - After implementation, testing and final report completion, prepare a separate Demo2_Guide.md with execution instructions, verified outputs, explanations and likely demonstration questions.
@@ -36,4 +43,5 @@ Change-aware policy updates for computationally efficient reinforcement learning
 - Inspect current code and git status before edits. Propose architecture first and implement in small approved stages.
 - Suggested order: agree initialization and evaluation protocol; add shared CLI and logging without changing existing CartPole logic; implement SAC and PoC 4; implement dataset collection and PoCs 5–6; verify all PoCs; run repeated experiments; analyze results; complete report; prepare Demo 2 guide.
 - Do not commit, push, overwrite existing work, or launch expensive full experiment batches without user approval.
-- GitHub is the shared source of truth between ChatGPT and local Codex; do not assume shared conversation history or access to unsaved local edits.
+- GitHub integration is a personal development choice and an optional feature of the workflow. The academic project has no GitHub requirement. Keep Git optional at runtime and allow experiments, summaries and exports to work without Git installed, a Git repository, or GitHub access. Record local Git provenance when available. Do not assume shared conversation history or access to unsaved local edits.
+- After each development phase is verified, report the results and request explicit approval for that phase's GitHub recovery checkpoint. Once approved, commit the verified changes and push the checkpoint to the agreed GitHub branch. Phase approval alone does not authorize the commit or push. The checkpoint is an optional personal development workflow, and local research execution remains independent of Git and GitHub.

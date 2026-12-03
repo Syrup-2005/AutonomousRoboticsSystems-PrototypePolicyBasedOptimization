@@ -5,11 +5,23 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import random
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
 
 from collections import deque
 from typing import cast
 from gymnasium.envs.classic_control.cartpole import CartPoleEnv
 from gymnasium.spaces import Discrete, Box
+from datetime import datetime, timezone
+from io import StringIO
+from pathlib import Path
+from statistics import mean, stdev
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 """
 
@@ -528,7 +540,7 @@ def run_poc1_pure_online(env_name="CartPole-v1", episodes=120, change_aware=Fals
 #------------------------------------------------------------------------------------
 # Proof 2: Pure Offline Learning
 # The agent learns from a fixed dataset without interacting with the environment during policy training.
-# Dataset collection is 10000 episodes worth of experience, may vary for each episode
+# Dataset collection gathers 10,000 transitions across as many episodes as needed.
 # Dataset collection will be a factor for having different results in output summary
 # After 10000 transitions in offline fixed dataset, an additional training of 10000 more transitions are used to determine final adaptability of agent
 # After 3000 more policy updates, the nonstationary environmental shift is applied to evaluate ethe average reward in a shifted environment
@@ -747,90 +759,324 @@ def run_poc3_hybrid(env_name="CartPole-v1", dataset_size=10000, offline_training
     }
     
 #------------------------------------------------------------------------------------
-# Execution of all current PoCs (1-3) 
+# Execution of all current PoCs (1-3)
 # Summary of all results across all PoCs
 # Validate change-aware policy updates to reduce computation while boosting adaptation capabilities
 
-if __name__ == "__main__":
+REPETITION_NOTE = (
+    "Repeated executions under the existing RNG behavior, "
+    "not independently controlled research trials."
+)
+
+POC_SETTINGS = {
+    1: {"env_name": "CartPole-v1", "episodes": 120},
+    2: {
+        "env_name": "CartPole-v1", "dataset_size": 10000,
+        "training_steps": 3000, "evaluation_episodes": 10,
+    },
+    3: {
+        "env_name": "CartPole-v1", "dataset_size": 10000,
+        "offline_training_steps": 3000, "online_episodes": 120,
+        "evaluation_episodes": 10,
+    },
+}
+
+POC_APPROACHES = {
+    1: ("fixed_frequency", "change_aware"),
+    2: ("offline",),
+    3: ("hybrid",),
+}
+
+
+def parse_experiment_args(argv=None):
+    parser = argparse.ArgumentParser(description="Run the CartPole proof-of-concept experiments.")
+    parser.add_argument("--poc", type=int, choices=POC_SETTINGS, help="Run just this PoC.")
+    parser.add_argument(
+        "--runs", type=int, default=1,
+        help="Repeated executions per selected PoC (default: 1). " + REPETITION_NOTE,
+    )
+    args = parser.parse_args(argv)
+    if args.runs < 1:
+        parser.error("--runs must be a positive integer")
+    return args
+
+
+def publish_result_file(path, contents):
+    temporary_path = None
+    try:
+        # Stage the complete text beside the destination so both paths are on
+        # the same filesystem. Close the temporary file before publishing it.
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as output:
+            temporary_path = Path(output.name)
+            output.write(contents)
+
+        # A hard link publishes the completed file in one operation. It raises
+        # FileExistsError if the destination already exists, even if another
+        # process created that destination while we were writing.
+        os.link(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            try:
+                # After publication, removing this name leaves the final file intact.
+                temporary_path.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"Temporary file cleanup failed: {error}", file=sys.stderr)
+
+
+def write_run_log(batch_dir, record):
+    filename = f"run_{record['run_index']:03d}"
+    if record["poc"] == 1:
+        filename += f"_{record['approach']}"
+    path = batch_dir / f"{filename}.json"
+    # This saved status is visible only if publication succeeds.
+    saved_record = {**record, "export_status": "saved"}
+    contents = json.dumps(saved_record, indent=2, allow_nan=False) + "\n"
+    publish_result_file(path, contents)
+
+
+def run_poc_trial(poc, settings, run_index, batch_dir, metadata, records):
+    for approach in POC_APPROACHES[poc]:
+        config = settings.copy()
+        if poc == 1:
+            # Both online arms share a run index and differ only in this runner argument.
+            config["change_aware"] = approach == "change_aware"
+        record = {
+            **metadata,
+            "poc": poc,
+            "run_index": run_index,
+            "approach": approach,
+            "configuration": config,
+            "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        interruption = None
+        try:
+            print(f"\nPoC {poc} | Run {run_index} | {approach.replace('_', ' ')}")
+            if poc == 1:
+                # PoC 1: Pure Online Learning
+                # Fixed-frequency control group and change-aware policy update group.
+                rewards, updates = run_poc1_pure_online(**config)
+                metrics = {
+                    "training_rewards": [float(reward) for reward in rewards],
+                    "last_10_training_average": float(np.mean(rewards[-10:])),
+                    "policy_updates": int(updates),
+                }
+            else:
+                if poc == 2:
+                    # PoC 2: Pure Offline Learning
+                    runner = run_poc2_pure_offline
+                else:
+                    # PoC 3: Hybrid Offline-Online Learning
+                    runner = run_poc3_hybrid
+                result = runner(**config)
+                metrics = {
+                    "stable_rewards": [float(reward) for reward in result["stable_rewards"]],
+                    "shifted_rewards": [float(reward) for reward in result["shifted_rewards"]],
+                    "stable_average": float(result["stable_average"]),
+                    "shifted_average": float(result["shifted_average"]),
+                    "policy_updates": int(result["policy_updates"]),
+                }
+                if poc == 3:
+                    metrics["training_rewards"] = [float(reward) for reward in result["online_rewards"]]
+
+            # Treat invalid numerical results as failed runs before opening the log file.
+            json.dumps(metrics, allow_nan=False)
+            record.update(status="completed", metrics=metrics)
+        except KeyboardInterrupt as error:
+            interruption = error
+            record.update(status="interrupted", error={"type": "KeyboardInterrupt", "message": "Ctrl+C"})
+        except Exception as error:
+            record.update(
+                status="failed",
+                error={"type": type(error).__name__, "message": str(error)},
+            )
+            print(f"Run failed ({type(error).__name__}): {error}", file=sys.stderr)
+
+        record["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+        record["export_status"] = "interrupted"
+        records.append(record)
+        # The computational outcome and the export outcome are independent.
+        # Keep failed exports in memory so the batch summary can report them.
+        try:
+            write_run_log(batch_dir, record)
+            record["export_status"] = "saved"
+        except KeyboardInterrupt:
+            record["export_status"] = "interrupted"
+            print(f"JSON export interrupted for run {run_index} ({approach}).", file=sys.stderr)
+            raise
+        except OSError as error:
+            record["export_status"] = "failed"
+            print(f"JSON export failed for run {run_index} ({approach}): {error}", file=sys.stderr)
+        if interruption is not None:
+            raise interruption
+
+
+def write_batch_summary(batch_dir, records, poc, metadata):
+    metric_names = ("policy_updates", "last_10_training_average", "stable_average", "shifted_average")
+    # A result is usable only if computation finished and its JSON was published.
+    saved_results = [
+        record for record in records
+        if record["status"] == "completed" and record["export_status"] == "saved"
+    ]
+    complete_pairs = []
+    incomplete_pairs = []
+    if poc == 1:
+        for run_index in sorted({record["run_index"] for record in records}):
+            completed_arms = {
+                record["approach"] for record in saved_results
+                if record["run_index"] == run_index
+            }
+            if completed_arms == set(POC_APPROACHES[1]):
+                complete_pairs.append(run_index)
+            else:
+                incomplete_pairs.append(run_index)
+
+    rows = []
+    for approach in POC_APPROACHES[poc]:
+        attempts = [record for record in records if record["approach"] == approach]
+        usable = [record for record in saved_results if record["approach"] == approach]
+        unsaved = [record for record in attempts if record["export_status"] != "saved"]
+        row = {
+            "batch_id": metadata["batch_id"],
+            "poc": poc,
+            "approach": approach,
+            "planned_runs": metadata["requested_runs"],
+            "attempted": len(attempts),
+            "completed": sum(record["status"] == "completed" for record in attempts),
+            "saved_json": sum(record["export_status"] == "saved" for record in attempts),
+            "export_failed": sum(record["export_status"] == "failed" for record in attempts),
+            "export_interrupted": sum(record["export_status"] == "interrupted" for record in attempts),
+            "unsaved_run_indices": " ".join(str(record["run_index"]) for record in unsaved),
+            "aggregate_runs": len(usable),
+            "statistics_scope": "per approach, saved completed runs",
+            "failed": sum(record["status"] == "failed" for record in attempts),
+            "interrupted": sum(record["status"] == "interrupted" for record in attempts),
+            "complete_pair_indices": " ".join(map(str, complete_pairs)),
+            "incomplete_pair_indices": " ".join(map(str, incomplete_pairs)),
+            "repetition_note": REPETITION_NOTE,
+        }
+        for metric in metric_names:
+            values = [record["metrics"][metric] for record in usable if metric in record["metrics"]]
+            row[f"{metric}_mean"] = mean(values) if values else None
+            row[f"{metric}_std"] = stdev(values) if len(values) > 1 else None
+        rows.append(row)
+
+    # Format the CSV before publication, using the same no-overwrite path as JSON.
+    with StringIO(newline="") as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+        publish_result_file(batch_dir / "summary.csv", output.getvalue())
+
+    for row in rows:
+        print(
+            f"PoC {poc} | {row['approach'].replace('_', ' ')} | "
+            f"{row['completed']}/{row['planned_runs']} completed, "
+            f"{row['failed']} failed, {row['interrupted']} interrupted"
+        )
+        print(
+            f"  JSON: {row['saved_json']} saved, {row['export_failed']} failed, "
+            f"{row['export_interrupted']} interrupted. "
+            f"Per-approach statistics use {row['aggregate_runs']} saved completed runs."
+        )
+        for metric in metric_names:
+            average = row[f"{metric}_mean"]
+            deviation = row[f"{metric}_std"]
+            if average is not None:
+                spread = f" (sample SD {deviation:.2f})" if deviation is not None else ""
+                print(f"  {metric.replace('_', ' ')}: {average:.2f}{spread}")
+    if poc == 1:
+        # Pair status is descriptive. The rows above summarize each approach separately.
+        print(f"  Pair status: {len(complete_pairs)} complete, {len(incomplete_pairs)} incomplete")
+    print(f"  Results: {batch_dir}")
+
+
+def main(argv=None):
+    args = parse_experiment_args(argv)
+
     # Selection of PoCs to test and experiment with
     RUN_POC1 = True
     RUN_POC2 = True
     RUN_POC3 = True
+    default_selection = {1: RUN_POC1, 2: RUN_POC2, 3: RUN_POC3}
+    selected = [args.poc] if args.poc is not None else [
+        poc for poc, enabled in default_selection.items() if enabled
+    ]
+
+    project_dir = Path(__file__).resolve().parent
+    started_at = datetime.now(timezone.utc)
+    batch_id = f"{started_at:%Y%m%dT%H%M%S%fZ}-{uuid4().hex[:12]}"
+    git = {"commit": None, "working_tree_status": None}
+    for field, command in (
+        ("commit", ["rev-parse", "HEAD"]),
+        ("working_tree_status", ["status", "--porcelain"]),
+    ):
+        try:
+            result = subprocess.run(
+                ["git", *command], cwd=project_dir, capture_output=True, text=True,
+                check=True, timeout=5,
+            )
+            git[field] = result.stdout.strip()
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            # Git metadata is optional. An empty status from Git means clean.
+            pass
+
+    metadata = {
+        "batch_id": batch_id,
+        "batch_started_at_utc": started_at.isoformat(),
+        "requested_runs": args.runs,
+        "repetition_note": REPETITION_NOTE,
+        "existing_seed_setting": SEED,
+        "device": str(device),
+        "software_versions": {
+            "python": sys.version.split()[0],
+            "pytorch": str(torch.__version__),
+            "gymnasium": gym.__version__,
+            "numpy": np.__version__,
+        },
+        "git": git,
+    }
+    print(REPETITION_NOTE)
 
     # Store experiment results for later comparison
-    experiment_results = {}
-
-    # PoC 1: Pure Online Learning
-
-    if RUN_POC1:
-
-        print("\n\n----------------------------------------")
-        print("POC 1: PURE ONLINE LEARNING")
-        print("----------------------------------------")
-
-        # Fixed-frequency control group
-        control_rewards, control_updates = run_poc1_pure_online(
-            episodes=120,
-            change_aware=False
-        )
-
-        # Change-aware policy update group
-        change_rewards, change_updates = run_poc1_pure_online(
-            episodes=120,
-            change_aware=True
-        )
-
-        experiment_results["PoC 1 - Fixed Online"] = {
-            "updates": control_updates,
-            "average_reward": float(np.mean(control_rewards[-10:]))
-        }
-
-        experiment_results["PoC 1 - Change-Aware"] = {
-            "updates": change_updates,
-            "average_reward": float(np.mean(change_rewards[-10:]))
-        }
-
-    # PoC 2: Pure Offline Learning
-
-    if RUN_POC2:
-
-        print("\n\n----------------------------------------")
-        print("POC 2: PURE OFFLINE LEARNING")
-        print("----------------------------------------")
-
-        poc2_results = run_poc2_pure_offline()
-
-        experiment_results["PoC 2 - Offline"] = {
-            "updates": poc2_results["policy_updates"],
-            "average_reward": poc2_results["stable_average"]
-        }
-
-    # PoC 3: Hybrid Offline-Online Learning
-
-    if RUN_POC3:
-
-        print("\n\n----------------------------------------")
-        print("POC 3: HYBRID OFFLINE-ONLINE LEARNING")
-        print("----------------------------------------")
-
-        poc3_results = run_poc3_hybrid()
-
-        experiment_results["PoC 3 - Hybrid"] = {
-            "updates": poc3_results["policy_updates"],
-            "average_reward": poc3_results["stable_average"]
-        }
+    batches = {}
+    exit_code = 0
+    try:
+        for poc in selected:
+            batch_dir = project_dir / "results" / "cartpole" / f"poc{poc}" / batch_id
+            batch_dir.mkdir(parents=True, exist_ok=False)
+            records = []
+            batches[poc] = (batch_dir, records)
+            for run_index in range(1, args.runs + 1):
+                run_poc_trial(poc, POC_SETTINGS[poc], run_index, batch_dir, metadata, records)
+            if any(
+                record["status"] != "completed" or record["export_status"] != "saved"
+                for record in records
+            ):
+                exit_code = 1
+    except KeyboardInterrupt:
+        print("\nExecution interrupted. Writing summaries for started PoCs.", file=sys.stderr)
+        exit_code = 130
+    except OSError as error:
+        print(f"Result export failed: {error}", file=sys.stderr)
+        exit_code = 1
 
     # Final Experiment Comparison
+    print("\nExperiment summary")
+    for poc, (batch_dir, records) in batches.items():
+        try:
+            write_batch_summary(batch_dir, records, poc, metadata)
+        except OSError as error:
+            print(f"Summary export failed: {error}", file=sys.stderr)
+            if exit_code != 130:
+                exit_code = 1
+        except KeyboardInterrupt:
+            print("\nSummary export interrupted.", file=sys.stderr)
+            return 130
+    return exit_code
 
-    print("\n\n---------------------------------------------")
-    print("         EXPERIMENT SUMMARY")
-    print("---------------------------------------------")
 
-    for experiment, results in experiment_results.items():
-
-        print(f"\n{experiment}")
-        print(f"Policy Updates: {results['updates']}")
-        print(f"Average Reward: {results['average_reward']:.2f}")
-
-    print("\nAll selected experiments completed.")
-
+if __name__ == "__main__":
+    sys.exit(main())
