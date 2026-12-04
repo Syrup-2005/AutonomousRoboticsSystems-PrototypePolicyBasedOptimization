@@ -3,6 +3,18 @@
 ## Research objective
 Change-aware policy updates for computationally efficient reinforcement learning in dynamic environments. Investigate whether change-aware updates reduce computation while preserving adaptation speed.
 
+## Coursework-first development priorities
+
+- Prioritise completing the ARS undergraduate coursework and answering the research question across CartPole and BipedalWalker.
+- Preserve existing implementations, documentation, experimental records and GitHub history. Retain working features even when they exceed the coursework requirements.
+- Add functionality only where it directly supports experimental requirements, essential measurements, academic understanding or software correctness.
+- Use the simplest academically defensible implementation. Avoid unnecessary abstractions, extensive architectural expansion, unrelated restructuring and excessive edge-case engineering.
+- Maintain existing reproducibility, validation, documentation and research integrity safeguards. Extend them only as needed for the approved work.
+- Keep implementation plans and completion reports concise. Maintain relevant academic references and beginner-readable methodology explanations.
+- Defer optional software improvements until after coursework submission.
+- Complete the essential remaining Phase 3 measurements, then prioritise BipedalWalker PoCs 4–6, final experiments, result analysis, the conference paper and Demo 2 preparation.
+- Continue the GitHub recovery checkpoint workflow after verified development phases. Obtain explicit approval before committing, tagging or pushing.
+
 ## Scope and implementation
 - Keep all six independently callable PoCs in Prototype.py. Do not split implementation into modules without user approval.
 - Preserve existing CartPole PoCs 1–3, comments and Demo 1 results. Do not alter their experimental logic without explicit approval.
@@ -136,6 +148,20 @@ During each relevant development phase, include a short literature and attributi
 - Ensure that claims about the project's contribution remain proportionate to the verified literature and experimental evidence.
 
 These requirements apply throughout all remaining development phases and must be considered when preparing the final academic report.
+
+### Research reference register and methodology explanations
+
+- Maintain a separate Research_References.md register after the project owner approves its proposed structure and initial contents. The register must let the owner understand, independently verify and academically justify significant research methods for the report and Demo 2.
+- For each academic reference, record the full title, authors, year, venue, DOI or stable publication URL, publication and peer-review status, and whether the original paper was accessed and reviewed. Record the verification status and any access or review limitations. A title, abstract or URL alone does not establish full verification.
+- Document the research question, original methodology, relevant mathematical definitions, principal findings and limitations. Record the specific sections, equations or findings reviewed when available. Leave unverified details explicitly pending.
+- Explain each source's relationship to the project, what was directly adopted or adapted, what was found retrospectively, and how the prototype differs. Link it to relevant Prototype.py functions or sections and identify potential use in the final report.
+- Distinguish established academic algorithms and methodologies, directly adopted or adapted research methodologies, independently developed project-specific implementations, related research discovered after implementation, official technical documentation, and supporting software engineering decisions. Keep the date and role of a reference clear when multiple categories apply.
+- Never fabricate references, publication details, equations, findings or claims of originality. Attribute project-specific thresholds, seed values, experimental settings and implementation decisions to academic sources only where the source explicitly supports that attribution.
+- For each significant implementation stage, provide a beginner-readable explanation of the underlying concepts, mathematical definitions, implementation logic, research justification and limitations. Keep these explanations traceable to the relevant code, evidence and approved project decisions.
+
+- Track bibliographic status, original-paper access, scope reviewed and implementation relevance status separately. Relevance status must identify whether the source's method has been examined against the actual prototype.
+- Explain each significant method at conceptual, mathematical and implementation levels. Include variables, units, assumptions, calculations, the relevant functions and outputs, and worked examples where helpful.
+- Link references, code and experimental evidence to proposed report claims. Retain unresolved literature and attribution questions for Demo 2 and mark future methods as preparation until they are implemented.
 
 ## Documentation and academic integrity
 - README.md is maintained by the user. Do not edit it without explicit permission. Supply verified execution commands and output descriptions for the user to document.

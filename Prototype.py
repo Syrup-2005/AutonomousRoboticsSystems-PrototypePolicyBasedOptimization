@@ -19,6 +19,7 @@ from collections import deque
 from typing import cast
 from gymnasium.envs.classic_control.cartpole import CartPoleEnv
 from gymnasium.spaces import Discrete, Box
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
@@ -106,6 +107,20 @@ EVALUATION:
 
 # Experimental protocol settings.
 PROTOCOL_VERSION = "cartpole-phase2-v1"
+# Measurement changes must not change the protocol string used to derive seeds.
+MEASUREMENT_SCHEMA = "cartpole-counters-v1"
+TIMING_SCHEMA = "cartpole-training-timing-v1"
+ADAPTATION_SCHEMA = "cartpole-poc1-recovery-v1"
+POC1_CHECKPOINTS = (60, 65, 70, 80, 100, 120)
+# The pilot reached episode 60 at 3,256 and 3,754 transitions. Use a common
+# nearby boundary, and cap both full runs near the lower historical exposure.
+POC1_TRANSITION_SETTINGS = {
+    "transition_budget": 10500,
+    "shift_transition": 3500,
+    "evaluation_transitions": [4000, 4500, 5500, 7500, 10500],
+}
+POC1_EVALUATION_SEEDS = tuple(range(2001, 2011))
+RECOVERY_FRACTION = 0.9
 DQN_SEED = 42
 PREDICTOR_SEED = 43
 DATASET_SEED = 1000
@@ -364,11 +379,17 @@ class DQNAgent:
             return torch.argmax(q_values, dim=1).item()
     
     def update_policy(self, buffer, batch_size = 64, *, execution=None):
+        # An attempt starts when this method is entered, even if replay is too small.
+        if execution is not None:
+            execution.counters()["attempted_policy_updates"] += 1
         # Set limiter for memory consumption
         # Do not perform an update if buffer contains fewer transitions than the mini-batch size
-        if len(buffer) < batch_size: 
+        if len(buffer) < batch_size:
+            if execution is not None:
+                execution.counters()["skipped_policy_updates"] += 1
             return 0.0
         
+        timing_start = perf_counter() if execution is not None and execution.training_timing_enabled else None
         states, actions, rewards, next_states, dones = buffer.sample(batch_size)
         
         # Standard DQN update
@@ -385,6 +406,8 @@ class DQNAgent:
         if execution is not None:
             execution.check()
         self.optimizer.step()           # Update behavior network weights using Adam optimizer
+        if timing_start is not None:
+            execution.record_component("dqn", timing_start)
         
         self.total_policy_updates += 1
         if execution is not None:
@@ -542,23 +565,25 @@ def train_offline_agent(agent, offline_buffer, training_steps=3000, *, execution
     execution.start_phase("offline_training")
     print("\nStarting offline policy training...")
     
-    # Run offline optimization loop for a fixed number of gradient update steps
-    for step in range(training_steps):
-        # Sample a batch and update the policy
-        agent.update_policy(offline_buffer, execution=execution)
-        
-        # Synchronise the target network periodically
-        if (step + 1) % 100 == 0:           # Every 100 steps
-            agent.sync_target()
-            
-        # Display training progress
-        if (step + 1) % 500 == 0:           # Every 500 Steps
-            print(
-                f"Offline Training Step: "
-                f"{step + 1}/{training_steps} | "
-                f"Policy Updates: {agent.total_policy_updates}"
-            )
-            
+    with execution.training_segment():
+        # Run offline optimization loop for a fixed number of gradient update steps
+        for step in range(training_steps):
+            # Sample a batch and update the policy
+            execution.schedule_policy_updates(1)
+            agent.update_policy(offline_buffer, execution=execution)
+
+            # Synchronise the target network periodically
+            if (step + 1) % 100 == 0:           # Every 100 steps
+                agent.sync_target()
+
+            # Display training progress
+            if (step + 1) % 500 == 0:           # Every 500 Steps
+                print(
+                    f"Offline Training Step: "
+                    f"{step + 1}/{training_steps} | "
+                    f"Policy Updates: {agent.total_policy_updates}"
+                )
+
     print("Offline policy training completed")
     # Return the trained agent
     return agent
@@ -599,7 +624,7 @@ def evaluate_agent(agent, env_name="CartPole-v1", episodes=10, shifted=False, *,
                 # Transition to next observation and accumulate reward
                 obs = next_obs
                 ep_reward += float(reward)
-                execution.transition(reward, done)
+                execution.transition(reward, done, shifted=env.is_shifted)
             
             # Store total episode reward
             evaluation_rewards.append(ep_reward)
@@ -632,11 +657,55 @@ def evaluate_agent(agent, env_name="CartPole-v1", episodes=10, shifted=False, *,
 # Goal is to reduce policy updates
 # Limitation is it does not account for execution time, might take a long time to complete all episodes
 
+def evaluate_poc1_checkpoint(agent, env_name, episode, execution, adaptation, *, shifted=None, role=None):
+    """Probe the current greedy policy without changing its weights or training RNG."""
+    checkpoint = {
+        "episode": episode,
+        "training_transitions": execution.counters()["environment_transitions"],
+        "shifted": episode > 60 if shifted is None else shifted,
+        "status": "incomplete",
+    }
+    if role is not None:
+        checkpoint["role"] = role
+    adaptation["checkpoints"].append(checkpoint)
+    started = perf_counter()
+    try:
+        returns, average = evaluate_agent(
+            agent, env_name=env_name, shifted=checkpoint["shifted"],
+            seeds=adaptation["evaluation_seeds"], execution=execution,
+        )
+        checkpoint.update(status="completed", returns=returns, mean_return=average)
+    finally:
+        elapsed = perf_counter() - started
+        checkpoint["evaluation_seconds"] = elapsed
+        # Keep the attempt deadline active during evaluation, while removing
+        # evaluation wall time from the enclosing online training timer.
+        segment = execution.training_segments.get("online_training")
+        if segment is not None:
+            segment["evaluation_seconds"] = segment.get("evaluation_seconds", 0.0) + elapsed
+        execution.phase = "online_training"
+
+
 def run_poc1_pure_online(env_name="CartPole-v1", episodes=120, change_aware=False,
-                         *, run_index=1, evidence=None, execution=None):
+                         *, run_index=1, evidence=None, execution=None, transition_budget=None,
+                         shift_transition=None, evaluation_transitions=None):
     execution = execution or AttemptExecution()
     evidence = {} if evidence is None else evidence
+    if transition_budget is not None:
+        validate_transition_settings(transition_budget, shift_transition, evaluation_transitions)
     seeds = prepare_attempt(1, run_index, evidence, change_aware=change_aware)
+    adaptation = {
+        "schema": ADAPTATION_SCHEMA,
+        "evaluation_seeds": list(POC1_EVALUATION_SEEDS),
+        "checkpoints": [],
+        "shift": None,
+        "indicators": (
+            {"warmup_transitions": 500, "threshold": 0.08, "eligible_pre_shift_transitions": 0,
+             "pre_shift_triggers": 0, "first_post_shift_trigger": None}
+            if change_aware else None
+        ),
+    }
+    evidence["poc1_adaptation"] = adaptation
 
     base_env = gym.make(env_name)
     env: NonStationaryEnvironment = NonStationaryEnvironment(base_env)
@@ -684,97 +753,159 @@ def run_poc1_pure_online(env_name="CartPole-v1", episodes=120, change_aware=Fals
 
         # Main online training loop across episodes
         execution.start_phase("online_training")
-        for ep in range(episodes):
+        with execution.training_segment():
+            # A transition-budget run can finish inside an episode. It does not
+            # create an artificial terminal transition or reset at the shift.
+            for ep in range(transition_budget if transition_budget is not None else episodes):
+                if transition_budget is not None and total_steps == transition_budget:
+                    break
 
-            # Trigger non-stationary shift at episode 60
-            if ep == 60:
-                env.trigger_shift(masspole_factor=3.5, gravity_factor=1.5)
+                # Trigger non-stationary shift at episode 60
+                if transition_budget is None and ep == 60:
+                    env.trigger_shift(masspole_factor=3.5, gravity_factor=1.5)
+                    adaptation["shift"] = {
+                        "before_episode": ep + 1,
+                        "training_transitions_before_shift": execution.counters()["environment_transitions"],
+                    }
 
-            # Seed the first episode to enforce identical start across runs
-            if ep == 0:
-                obs, _ = env.reset(seed=seeds["environment"])
-            else:
-                obs, _ = env.reset()
-
-            ep_reward = 0.0
-            done = False
-
-            # Step-level interaction loop within an episode
-            while not done:
-                execution.check()
-                # Select action via epsilon-greedy strategy
-                action = agent.select_action(obs, epsilon)
-
-                # Step the environment with chosen action
-                next_obs, reward, terminated, truncated, _ = env.step(action)
-                done = terminated or truncated
-                execution.transition(reward, done)
-
-                # Store transition in live online replay buffer
-                online_buffer.push(obs, action, reward, next_obs, done)
-
-                total_steps += 1
-
-                # Change-aware policy update scheduling
-                if change_aware:
-
-                    # Calculate prediction error before training predictor
-                    pred_error = dynamics_predictor.compute_residual_error(
-                        obs, action, next_obs
-                    )
-
-                    # Train dynamics model online
-                    s_t = torch.FloatTensor(obs).unsqueeze(0).to(device)
-                    a_t = torch.LongTensor([[action]]).to(device)
-                    s_tp1 = torch.FloatTensor(next_obs).unsqueeze(0).to(device)
-
-                    dyn_optimizer.zero_grad()
-
-                    # Calculate MSE loss
-                    dyn_loss = nn.MSELoss()(
-                        dynamics_predictor(s_t, a_t),
-                        s_tp1
-                    )
-
-                    dyn_loss.backward()
-                    execution.check()
-                    dyn_optimizer.step()
-                    execution.optimizer_step("predictor")
-
-                    # Give the predictor time to learn normal dynamics
-                    if total_steps <= detector_warmup_steps:
-
-                        # Continue normal policy learning during warmup
-                        agent.update_policy(online_buffer, execution=execution)
-
-                    # Adjust policy updates according to prediction error
-                    elif pred_error > error_threshold:
-
-                        for _ in range(2):
-                            agent.update_policy(online_buffer, execution=execution)
-                
-                    # Low prediction error throttles updates to 25% frequency (saves 75% computational updates)
-                    elif scheduler_rng.random() < 0.25:
-
-                        agent.update_policy(online_buffer, execution=execution)
-
+                # Seed the first episode to enforce identical start across runs
+                if ep == 0:
+                    obs, _ = env.reset(seed=seeds["environment"])
                 else:
+                    obs, _ = env.reset()
 
-                    # Control group: update policy every step
-                    agent.update_policy(online_buffer, execution=execution)
+                ep_reward = 0.0
+                done = False
 
-                # Advance state and accumulate reward
-                obs = next_obs
-                ep_reward += float(reward)
+                # Step-level interaction loop within an episode
+                while not done and (transition_budget is None or total_steps < transition_budget):
+                    execution.check()
+                    if transition_budget is not None:
+                        if total_steps == shift_transition:
+                            # Both probes see the very same pre-adaptation weights.
+                            evaluate_poc1_checkpoint(
+                                agent, env_name, ep, execution, adaptation, shifted=False, role="nominal_baseline"
+                            )
+                            evaluate_poc1_checkpoint(
+                                agent, env_name, ep, execution, adaptation, shifted=True, role="immediate_shifted"
+                            )
+                            env.trigger_shift(masspole_factor=3.5, gravity_factor=1.5)
+                            adaptation["shift"] = {
+                                "before_episode": ep + 1,
+                                "training_transitions_before_shift": total_steps,
+                            }
+                        elif total_steps in evaluation_transitions:
+                            evaluate_poc1_checkpoint(
+                                agent, env_name, ep, execution, adaptation, shifted=True, role="post_shift"
+                            )
+                    # Select action via epsilon-greedy strategy
+                    action = agent.select_action(obs, epsilon)
 
-            # Epsilon decay
-            epsilon = max(min_eps, epsilon * eps_decay)
+                    # Step the environment with chosen action
+                    next_obs, reward, terminated, truncated, _ = env.step(action)
+                    done = terminated or truncated
+                    mixed = (
+                        transition_budget is not None and env.is_shifted
+                        and total_steps - execution.counters()["partial_episode_transitions"] < shift_transition
+                    )
+                    execution.transition(reward, done, shifted=env.is_shifted, mixed=mixed)
 
-            # Synchronize target network every 5 episodes
-            if ep % 5 == 0:
-                agent.sync_target()
+                    # Store transition in live online replay buffer
+                    online_buffer.push(obs, action, reward, next_obs, done)
 
-            rewards_history.append(ep_reward)
+                    total_steps += 1
+
+                    # Change-aware policy update scheduling
+                    if change_aware:
+
+                        # Calculate prediction error before training predictor
+                        inference_start = perf_counter() if execution.training_timing_enabled else None
+                        pred_error = dynamics_predictor.compute_residual_error(
+                            obs, action, next_obs
+                        )
+
+                        if inference_start is not None:
+                            execution.record_component("predictor_inference", inference_start)
+
+                        # Train dynamics model online
+                        predictor_start = perf_counter() if execution.training_timing_enabled else None
+                        s_t = torch.FloatTensor(obs).unsqueeze(0).to(device)
+                        a_t = torch.LongTensor([[action]]).to(device)
+                        s_tp1 = torch.FloatTensor(next_obs).unsqueeze(0).to(device)
+
+                        dyn_optimizer.zero_grad()
+
+                        # Calculate MSE loss
+                        dyn_loss = nn.MSELoss()(
+                            dynamics_predictor(s_t, a_t),
+                            s_tp1
+                        )
+
+                        dyn_loss.backward()
+                        execution.check()
+                        dyn_optimizer.step()
+                        if predictor_start is not None:
+                            execution.record_component("predictor_training", predictor_start)
+                        execution.optimizer_step("predictor")
+
+                        # Observe the existing threshold decision without changing the scheduler.
+                        if total_steps > detector_warmup_steps:
+                            indicators = adaptation["indicators"]
+                            if not env.is_shifted:
+                                indicators["eligible_pre_shift_transitions"] += 1
+                                indicators["pre_shift_triggers"] += int(pred_error > error_threshold)
+                            elif pred_error > error_threshold and indicators["first_post_shift_trigger"] is None:
+                                indicators["first_post_shift_trigger"] = {
+                                    "episode": ep + 1, "training_transition": total_steps,
+                                }
+
+                        # Give the predictor time to learn normal dynamics
+                        if total_steps <= detector_warmup_steps:
+
+                            # Continue normal policy learning during warmup
+                            execution.schedule_policy_updates(1)
+                            agent.update_policy(online_buffer, execution=execution)
+
+                        # Adjust policy updates according to prediction error
+                        elif pred_error > error_threshold:
+
+                            execution.schedule_policy_updates(2)
+                            for _ in range(2):
+                                agent.update_policy(online_buffer, execution=execution)
+
+                        # Low prediction error throttles updates to 25% frequency (saves 75% computational updates)
+                        elif scheduler_rng.random() < 0.25:
+
+                            execution.schedule_policy_updates(1)
+                            agent.update_policy(online_buffer, execution=execution)
+
+                    else:
+
+                        # Control group: update policy every step
+                        execution.schedule_policy_updates(1)
+                        agent.update_policy(online_buffer, execution=execution)
+
+                    # Advance state and accumulate reward
+                    obs = next_obs
+                    ep_reward += float(reward)
+
+                if not done:
+                    break
+
+                # Epsilon decay
+                epsilon = max(min_eps, epsilon * eps_decay)
+
+                # Synchronize target network every 5 episodes
+                if ep % 5 == 0:
+                    agent.sync_target()
+
+                rewards_history.append(ep_reward)
+                if transition_budget is None and ep + 1 in POC1_CHECKPOINTS:
+                    evaluate_poc1_checkpoint(agent, env_name, ep + 1, execution, adaptation)
+            if transition_budget is not None:
+                evaluate_poc1_checkpoint(
+                    agent, env_name, len(rewards_history), execution, adaptation, shifted=True, role="post_shift"
+                )
 
     finally:
         env.close()
@@ -896,58 +1027,60 @@ def run_poc3_hybrid(env_name="CartPole-v1", dataset_size=10000, offline_training
     
     
         execution.start_phase("online_training")
-        for ep in range(online_episodes):
+        with execution.training_segment():
+            for ep in range(online_episodes):
 
-            # Introduce environmental change at episode 60
-            if ep == 60:
-                env.trigger_shift(masspole_factor=3.5, gravity_factor=1.5)
+                # Introduce environmental change at episode 60
+                if ep == 60:
+                    env.trigger_shift(masspole_factor=3.5, gravity_factor=1.5)
 
-            if ep == 0:
-                obs, _ = env.reset(seed=seeds["environment"])
-            else:
-                obs, _ = env.reset()
+                if ep == 0:
+                    obs, _ = env.reset(seed=seeds["environment"])
+                else:
+                    obs, _ = env.reset()
 
-            ep_reward = 0.0
-            done = False
+                ep_reward = 0.0
+                done = False
 
-            while not done:
-                execution.check()
-                # Select action using the pretrained policy
-                action = agent.select_action(obs, epsilon)
+                while not done:
+                    execution.check()
+                    # Select action using the pretrained policy
+                    action = agent.select_action(obs, epsilon)
 
-                # Interact with the environment
-                next_obs, reward, terminated, truncated, _ = env.step(action)
-                done = terminated or truncated
-                execution.transition(reward, done)
+                    # Interact with the environment
+                    next_obs, reward, terminated, truncated, _ = env.step(action)
+                    done = terminated or truncated
+                    execution.transition(reward, done, shifted=env.is_shifted)
 
-                # Store new experience gained
-                online_buffer.push(obs, action, reward, next_obs, done)
+                    # Store new experience gained
+                    online_buffer.push(obs, action, reward, next_obs, done)
 
-                # Update the policy using the combined replay buffer
-                agent.update_policy(online_buffer, execution=execution)
+                    # Update the policy using the combined replay buffer
+                    execution.schedule_policy_updates(1)
+                    agent.update_policy(online_buffer, execution=execution)
 
-                # Move to the next state
-                obs = next_obs
-                ep_reward += float(reward)
+                    # Move to the next state
+                    obs = next_obs
+                    ep_reward += float(reward)
 
-            # Decay exploration
-            epsilon = max(min_eps, epsilon * eps_decay)
+                # Decay exploration
+                epsilon = max(min_eps, epsilon * eps_decay)
 
-            # Periodically synchronise target network
-            if (ep + 1) % 5 == 0:
-                agent.sync_target()
+                # Periodically synchronise target network
+                if (ep + 1) % 5 == 0:
+                    agent.sync_target()
 
-            online_rewards.append(ep_reward)
+                online_rewards.append(ep_reward)
 
-            # Display progress
-            if (ep + 1) % 10 == 0:
-                print(
-                    f"Episode {ep + 1}/{online_episodes} | "
-                    f"Reward: {ep_reward:.2f} | "
-                    f"Average Reward (last 10): "
-                    f"{np.mean(online_rewards[-10:]):.2f} | "
-                    f"Total Policy Updates: {agent.total_policy_updates}"
-                )
+                # Display progress
+                if (ep + 1) % 10 == 0:
+                    print(
+                        f"Episode {ep + 1}/{online_episodes} | "
+                        f"Reward: {ep_reward:.2f} | "
+                        f"Average Reward (last 10): "
+                        f"{np.mean(online_rewards[-10:]):.2f} | "
+                        f"Total Policy Updates: {agent.total_policy_updates}"
+                    )
 
 
     finally:
@@ -1069,30 +1202,8 @@ def validate_completed_run(record):
     if models["policy"]["initial_sha256"] != models["target"]["initial_sha256"]:
         raise ValueError("Target does not match the initial policy")
 
+    validate_reward_metrics(record)
     metrics = record["metrics"]
-    json.dumps(metrics, allow_nan=False)
-    if type(metrics["policy_updates"]) is not int or metrics["policy_updates"] < 0:
-        raise ValueError("Invalid DQN update count")
-    if poc == 1:
-        reward_checks = (("training_rewards", "last_10_training_average", config["episodes"]),)
-    else:
-        reward_checks = (
-            ("stable_rewards", "stable_average", config["evaluation_episodes"]),
-            ("shifted_rewards", "shifted_average", config["evaluation_episodes"]),
-        )
-        if poc == 3:
-            reward_checks += (("training_rewards", None, config["online_episodes"]),)
-    for rewards_key, average_key, length in reward_checks:
-        rewards = metrics[rewards_key]
-        if (not isinstance(rewards, list) or len(rewards) != length
-                or any(type(reward) not in (int, float) or not np.isfinite(reward) for reward in rewards)):
-            raise ValueError(f"Invalid recorded episodes for {rewards_key}")
-        if average_key is not None:
-            samples = rewards[-10:] if poc == 1 else rewards
-            average = metrics[average_key]
-            if (not samples or type(average) not in (int, float)
-                    or not np.isclose(mean(samples), average, rtol=1e-12, atol=1e-12)):
-                raise ValueError(f"Inconsistent {average_key}")
 
     if poc in (2, 3):
         dataset = evidence["dataset"]
@@ -1114,6 +1225,529 @@ def validate_completed_run(record):
             raise ValueError("Invalid offline pretraining evidence or executed update budget")
 
 
+def validate_reward_metrics(record):
+    """Verify the reward and update fields shared by historical result formats."""
+    poc = record["poc"]
+    config = record["configuration"]
+    metrics = record["metrics"]
+    json.dumps(metrics, allow_nan=False)
+    if type(metrics["policy_updates"]) is not int or metrics["policy_updates"] < 0:
+        raise ValueError("Invalid DQN update count")
+    if poc == 1:
+        episode_budget = None if config.get("transition_budget") is not None else config["episodes"]
+        reward_checks = (("training_rewards", "last_10_training_average", episode_budget),)
+    else:
+        reward_checks = (
+            ("stable_rewards", "stable_average", config["evaluation_episodes"]),
+            ("shifted_rewards", "shifted_average", config["evaluation_episodes"]),
+        )
+        if poc == 3:
+            reward_checks += (("training_rewards", None, config["online_episodes"]),)
+    for rewards_key, average_key, length in reward_checks:
+        rewards = metrics[rewards_key]
+        if (not isinstance(rewards, list) or (length is not None and len(rewards) != length)
+                or any(type(reward) not in (int, float) or not np.isfinite(reward) for reward in rewards)):
+            raise ValueError(f"Invalid recorded episodes for {rewards_key}")
+        if average_key is not None:
+            samples = rewards[-10:] if poc == 1 else rewards
+            average = metrics[average_key]
+            if (not samples or type(average) not in (int, float)
+                    or not np.isclose(mean(samples), average, rtol=1e-12, atol=1e-12)):
+                raise ValueError(f"Inconsistent {average_key}")
+
+
+
+# Raw counts and episode rows live in attempt_execution.progress_by_phase.
+INTERACTION_PHASES = ("dataset_collection", "online_training", "nominal_evaluation", "shifted_evaluation")
+TRAINING_PHASES = ("offline_training", "online_training")
+POLICY_COUNTERS = ("scheduled_policy_updates", "attempted_policy_updates", "skipped_policy_updates")
+MEASUREMENT_COLUMNS = (
+    "dataset_transitions", "online_transitions", "evaluation_transitions", "total_transitions",
+    "completed_episodes", *POLICY_COUNTERS, "dqn_steps", "offline_dqn_steps", "online_dqn_steps",
+    "predictor_steps", "cumulative_training_return", "online_dqn_steps_per_transition",
+)
+
+
+def measure_progress(progress, poc):
+    """Derive per-attempt totals from the observed phase counters."""
+    def transitions(phase):
+        return progress.get(phase, {}).get("environment_transitions", 0)
+
+    offline = progress.get("offline_training", {})
+    online = progress.get("online_training", {})
+    offline_steps = offline.get("optimizer_updates", {}).get("dqn", 0)
+    online_steps = online.get("optimizer_updates", {}).get("dqn", 0)
+    online_transitions = transitions("online_training")
+    return {
+        "dataset_transitions": transitions("dataset_collection"),
+        "online_transitions": online_transitions,
+        "evaluation_transitions": transitions("nominal_evaluation") + transitions("shifted_evaluation"),
+        "total_transitions": sum(transitions(phase) for phase in INTERACTION_PHASES),
+        "completed_episodes": sum(counts["completed_episodes"] for counts in progress.values()),
+        **{name: sum(progress.get(phase, {}).get(name, 0) for phase in TRAINING_PHASES)
+           for name in POLICY_COUNTERS},
+        "dqn_steps": offline_steps + online_steps,
+        "offline_dqn_steps": offline_steps,
+        "online_dqn_steps": online_steps,
+        "predictor_steps": online.get("optimizer_updates", {}).get("predictor", 0),
+        "cumulative_training_return": (
+            sum(episode["return"] for episode in online.get("episodes", [])) if poc != 2 else None
+        ),
+        "online_dqn_steps_per_transition": online_steps / online_transitions if online_transitions else None,
+    }
+
+
+def validate_measurements(record, progress, *, completed):
+    """Reconcile phase counters, episode history, and derived measurements."""
+    poc = record["poc"]
+    aware = record["approach"] == "change_aware"
+    config = record["configuration"]
+    allowed = {
+        1: ({"online_training", "nominal_evaluation", "shifted_evaluation"}
+            if record["reproducibility"].get("poc1_adaptation") is not None else {"online_training"}),
+        2: {"dataset_collection", "offline_training", "nominal_evaluation", "shifted_evaluation"},
+        3: {*INTERACTION_PHASES, "offline_training"},
+    }[poc]
+    if not progress.keys() <= allowed:
+        raise ValueError("Unexpected measurement phase")
+    for phase, counts in progress.items():
+        def count(name, value):
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{phase}: invalid {name}")
+            return value
+
+        transitions = count("transitions", counts["environment_transitions"])
+        partial = count("partial transitions", counts["partial_episode_transitions"])
+        episodes = counts["episodes"]
+        if count("episode count", counts["completed_episodes"]) != len(episodes):
+            raise ValueError(f"{phase}: completed episode count differs from history")
+        end = 0
+        for index, episode in enumerate(episodes, 1):
+            length = count("episode length", episode["length"])
+            end += length
+            shifted = phase == "shifted_evaluation" or (phase == "online_training" and index > 60)
+            regime = "shifted" if shifted else "nominal"
+            shift_step = config.get("shift_transition")
+            if phase == "online_training" and shift_step is not None:
+                regime = "nominal" if end <= shift_step else "shifted" if end - length >= shift_step else "mixed"
+            if (length == 0 or episode["phase"] != phase or episode["episode_index"] != index
+                    or episode["phase_transition_end"] != end
+                    or episode["regime"] != regime
+                    or type(episode["return"]) not in (int, float) or not math.isfinite(episode["return"])):
+                raise ValueError(f"{phase}: invalid episode history at episode {index}")
+        if end + partial != transitions or (phase not in INTERACTION_PHASES and transitions):
+            raise ValueError(f"{phase}: episode lengths and partial progress do not match transitions")
+        if counts["episode_rewards"] != [episode["return"] for episode in episodes]:
+            raise ValueError(f"{phase}: episode returns disagree")
+        partial_reward = counts["partial_episode_reward"]
+        if (partial and (type(partial_reward) not in (int, float) or not math.isfinite(partial_reward))
+                or not partial and partial_reward is not None):
+            raise ValueError(f"{phase}: invalid partial episode return")
+        cut_at_budget = phase == "online_training" and transitions == config.get("transition_budget")
+        if completed and partial and phase != "dataset_collection" and not cut_at_budget:
+            raise ValueError(f"{phase}: completed execution has an unfinished episode")
+
+        scheduled, attempted, skipped = (count(name, counts[name]) for name in POLICY_COUNTERS)
+        updates = counts["optimizer_updates"]
+        if not updates.keys() <= {"dqn", "predictor"}:
+            raise ValueError(f"{phase}: unknown optimizer counter")
+        dqn = count("DQN steps", updates.get("dqn", 0))
+        predictor = count("predictor steps", updates.get("predictor", 0))
+        if (not skipped + dqn <= attempted <= scheduled
+                or completed and skipped + dqn != attempted
+                or completed and attempted != scheduled):
+            raise ValueError(f"{phase}: scheduled, attempted, skipped and DQN steps disagree")
+        if phase == "offline_training":
+            # A completed offline protocol executes its entire update budget.
+            budget = config["training_steps"] if poc == 2 else config["offline_training_steps"]
+            if scheduled > budget or completed and scheduled != budget:
+                raise ValueError("Offline schedule differs from the intended budget")
+        elif phase == "online_training":
+            # Online insertion happens before the update call. The PoC 1
+            # warmup always schedules one call while filling the 64-item batch.
+            starting_replay = 0 if poc == 1 else config["dataset_size"]
+            warmup_skips = min(transitions, max(0, 63 - starting_replay))
+            if skipped > warmup_skips or completed and skipped != warmup_skips:
+                raise ValueError("Online replay warmup skips disagree with available transitions")
+            warmup = min(transitions, 500)
+            if aware:
+                if scheduled > warmup + 2 * (transitions - warmup) or completed and scheduled < warmup:
+                    raise ValueError("Change-aware schedule disagrees with training transitions")
+            elif scheduled > transitions or completed and scheduled != transitions:
+                raise ValueError("Fixed online schedule disagrees with training transitions")
+        elif scheduled:
+            raise ValueError(f"{phase}: DQN updates are not applicable")
+        expected_predictor = transitions if phase == "online_training" and aware else 0
+        if predictor > expected_predictor or completed and predictor != expected_predictor:
+            raise ValueError(f"{phase}: predictor steps disagree with applicable transitions")
+
+    expected = measure_progress(progress, poc)
+    saved = record["measurements"]
+    if not isinstance(saved, dict) or saved.keys() != expected.keys() or any(
+        type(saved[key]) is not type(value) or saved[key] != value for key, value in expected.items()
+    ):
+        raise ValueError("Saved totals or normalised update frequency disagree with raw evidence")
+    metrics = record.get("metrics")
+    if completed and metrics is None:
+        raise ValueError("Completed run is missing its reward and update summary")
+    if metrics is not None:
+        for phase, reward_key in (
+            ("online_training", "training_rewards"), ("nominal_evaluation", "stable_rewards"),
+            ("shifted_evaluation", "shifted_rewards"),
+        ):
+            if reward_key in metrics and metrics[reward_key] != progress.get(phase, {}).get("episode_rewards", []):
+                raise ValueError(f"{phase}: reward summary differs from episode history")
+        if metrics["policy_updates"] != expected["dqn_steps"]:
+            raise ValueError("DQN update summary differs from phase counts")
+    if completed and poc in (2, 3):
+        evidence = record["reproducibility"]
+        # A concurrent publisher can win after this attempt has collected its own data.
+        collected = evidence["dataset"]["collection_seconds"] is not None
+        if expected["dataset_transitions"] != (config["dataset_size"] if collected else 0):
+            raise ValueError("Collection transitions disagree with dataset provenance")
+        if expected["offline_dqn_steps"] != evidence["offline_checkpoint"]["executed_updates"]:
+            raise ValueError("Offline DQN steps disagree with the pretraining checkpoint")
+
+
+# Stage 3B wall intervals are not additive with their enclosing training segment.
+# The same field contract is used to rederive measurements from saved evidence.
+TIMING_COLUMNS = (
+    "offline_training_seconds", "online_training_seconds", "training_seconds",
+    "offline_dqn_seconds", "online_dqn_seconds", "mean_offline_dqn_step_seconds",
+    "mean_online_dqn_step_seconds", "predictor_inference_seconds",
+    "predictor_training_seconds", "mean_predictor_step_seconds",
+    "online_seconds_per_transition", "predictor_wall_fraction",
+)
+TIMING_COMPONENTS = ("dqn", "predictor_inference", "predictor_training")
+PAIR_COLUMNS = (
+    "run_index", "training_seed", "online_dqn_step_reduction",
+    "online_dqn_steps_per_transition_reduction", "training_seconds_reduction",
+    "training_percent_reduction", "online_seconds_per_transition_reduction",
+)
+
+
+def applicable_training_phases(poc):
+    return {1: ("online_training",), 2: ("offline_training",), 3: TRAINING_PHASES}[poc]
+
+
+def timing_metrics(record):
+    segments = record["training_timing"]["segments"]
+    offline = segments.get("offline_training", {})
+    online = segments.get("online_training", {})
+
+    def complete_seconds(segment):
+        if segment.get("status") == "complete":
+            return (segment["end_offset_seconds"] - segment["start_offset_seconds"]
+                    - segment.get("evaluation_seconds", 0.0))
+        return None
+
+    def component(segment, name, *, average=False):
+        measured = segment.get("components", {}).get(name)
+        if not measured:
+            return None
+        return measured["seconds"] / measured["samples"] if average else measured["seconds"]
+
+    off_time, on_time = complete_seconds(offline), complete_seconds(online)
+    applicable = [complete_seconds(segments.get(phase, {}))
+                  for phase in applicable_training_phases(record["poc"])]
+    inference = component(online, "predictor_inference")
+    predictor = component(online, "predictor_training")
+    transitions = record["measurements"]["online_transitions"]
+    steps = record["measurements"]["predictor_steps"]
+    components = online.get("components", {})
+    full_predictor_coverage = (
+        steps > 0 and all(components.get(name, {}).get("samples") == steps
+                          for name in ("predictor_inference", "predictor_training"))
+    )
+    return {
+        "offline_training_seconds": off_time,
+        "online_training_seconds": on_time,
+        "training_seconds": sum(applicable) if all(t is not None for t in applicable) else None,
+        "offline_dqn_seconds": component(offline, "dqn"),
+        "online_dqn_seconds": component(online, "dqn"),
+        "mean_offline_dqn_step_seconds": component(offline, "dqn", average=True),
+        "mean_online_dqn_step_seconds": component(online, "dqn", average=True),
+        "predictor_inference_seconds": inference,
+        "predictor_training_seconds": predictor,
+        "mean_predictor_step_seconds": component(online, "predictor_training", average=True),
+        "online_seconds_per_transition": on_time / transitions if on_time is not None and transitions else None,
+        "predictor_wall_fraction": (inference + predictor) / on_time if on_time and full_predictor_coverage else None,
+    }
+
+
+def validate_training_timing(record, progress, *, completed, attempt_elapsed=None):
+    """Validate host timing boundaries and reconcile samples with returned calls."""
+    timing = record["training_timing"]
+    mode = record["training_timing_mode"]
+    expected = {
+        "off": ("disabled", None),
+        "cpu_wall": ("measured", "host_monotonic"),
+        "cuda_unavailable": ("unsupported_device", None),
+    }
+    if (mode not in expected or timing["mode"] != mode or timing["unit"] != "seconds"
+            or (timing["availability"], timing["clock_domain"]) != expected[mode]):
+        raise ValueError("Invalid training timing mode, clock domain, units or availability")
+    if mode != "off":
+        device_kind = record["execution_environment"]["device"].split(":")[0]
+        if (mode, device_kind) not in (("cpu_wall", "cpu"), ("cuda_unavailable", "cuda")):
+            raise ValueError("Training timing is incompatible with the execution device")
+
+    def seconds(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    segments = timing["segments"]
+    phases = applicable_training_phases(record["poc"])
+    if (not segments.keys() <= set(phases) or (mode != "cpu_wall" and segments)
+            or (completed and mode == "cpu_wall" and segments.keys() != set(phases))):
+        raise ValueError("Invalid or missing training timing segments")
+    last_end = 0
+    for phase in phases:
+        if phase not in segments:
+            continue
+        segment = segments[phase]
+        start = segment["start_offset_seconds"]
+        end = segment["end_offset_seconds"]
+        if (not seconds(start) or not seconds(end) or not last_end <= start <= end
+                or segment["status"] not in ("complete", "incomplete")
+                or (completed and segment["status"] != "complete")):
+            raise ValueError(f"{phase}: invalid or overlapping training timing boundaries")
+        # Timeout elapsed freezes at detection. Its partial segment can close
+        # slightly later as the exception unwinds, before environment cleanup.
+        if attempt_elapsed is not None and segment["status"] == "complete" and end > attempt_elapsed:
+            raise ValueError(f"{phase}: complete timing extends beyond the attempt")
+        last_end = end
+        counts = progress.get(phase, {}).get("optimizer_updates", {})
+        aware = phase == "online_training" and record["approach"] == "change_aware"
+        limits = {"dqn": counts.get("dqn", 0)}
+        if aware:
+            limits.update(
+                predictor_inference=progress.get(phase, {}).get("environment_transitions", 0),
+                predictor_training=counts.get("predictor", 0),
+            )
+        components = segment["components"]
+        if not components.keys() <= limits.keys():
+            raise ValueError(f"{phase}: unexpected timed component")
+        total = 0.0
+        for name, limit in limits.items():
+            item = components.get(name, {"samples": 0, "seconds": 0.0})
+            duration, samples = item["seconds"], item["samples"]
+            if (not seconds(duration) or type(samples) is not int or not 0 <= samples <= limit
+                    or (samples == 0 and (name in components or duration != 0))
+                    or (segment["status"] == "complete" and samples != limit)):
+                raise ValueError(f"{phase}: {name} timing does not match observed coverage")
+            total += duration
+        evaluation_seconds = segment.get("evaluation_seconds", 0.0)
+        if not seconds(evaluation_seconds) or evaluation_seconds > end - start:
+            raise ValueError(f"{phase}: invalid evaluation time outside training")
+        if evaluation_seconds and (phase != "online_training" or record["poc"] != 1):
+            raise ValueError(f"{phase}: unexpected checkpoint evaluation time")
+        if total > end - start - evaluation_seconds + 1e-9:
+            raise ValueError(f"{phase}: component time exceeds enclosing training wall time")
+    derived = timing_metrics(record)
+    if any(value is not None and not seconds(value) for value in derived.values()):
+        raise ValueError("Invalid derived training duration or ratio")
+    if record["training_timing_metrics"] != derived:
+        raise ValueError("Derived training timing measurements disagree with raw evidence")
+
+
+def paired_timing_rows(records):
+    """Observe each compatible completed seed pair once within a PoC 1 batch."""
+    by_index = {}
+    for record in records:
+        by_index.setdefault(record["run_index"], {})[record["approach"]] = record
+    rows = []
+    for index, arms in sorted(by_index.items()):
+        if not {"fixed_frequency", "change_aware"} <= arms.keys():
+            continue
+        fixed, aware = arms["fixed_frequency"], arms["change_aware"]
+        if compare_runs(fixed, aware)[0] != "PASSED":
+            continue
+        a, b = fixed["measurements"], aware["measurements"]
+        at, bt = fixed["training_timing_metrics"], aware["training_timing_metrics"]
+
+        def difference(left, right):
+            return left - right if left is not None and right is not None else None
+
+        saved_seconds = difference(at["training_seconds"], bt["training_seconds"])
+        rows.append({
+            "run_index": index,
+            "training_seed": fixed["reproducibility"]["training_seed"],
+            "online_dqn_step_reduction": a["online_dqn_steps"] - b["online_dqn_steps"],
+            "online_dqn_steps_per_transition_reduction": difference(
+                a["online_dqn_steps_per_transition"], b["online_dqn_steps_per_transition"]
+            ),
+            "training_seconds_reduction": saved_seconds,
+            "training_percent_reduction": (
+                100 * saved_seconds / at["training_seconds"]
+                if saved_seconds is not None and at["training_seconds"] else None
+            ),
+            "online_seconds_per_transition_reduction": difference(
+                at["online_seconds_per_transition"], bt["online_seconds_per_transition"]
+            ),
+        })
+    return rows
+
+
+def validate_transition_settings(budget, shift, checkpoints):
+    if (type(budget) is not int or type(shift) is not int or not 500 <= shift < budget
+            or not isinstance(checkpoints, (list, tuple)) or len(checkpoints) < 2
+            or any(type(step) is not int for step in checkpoints)
+            or list(checkpoints) != sorted(set(checkpoints))
+            or checkpoints[0] <= shift or checkpoints[-1] != budget):
+        raise ValueError("Invalid PoC 1 transition budget, shift or evaluation checkpoints")
+
+
+def poc1_recovery(record):
+    """Confirm recovery at the second consecutive qualifying shifted evaluation."""
+    adaptation = record["reproducibility"]["poc1_adaptation"]
+    checkpoints = [entry for entry in adaptation["checkpoints"] if entry["status"] == "completed"]
+    shift = adaptation["shift"]
+    baseline = next((entry for entry in checkpoints if not entry["shifted"]), None)
+    threshold = RECOVERY_FRACTION * baseline["mean_return"] if baseline is not None else None
+    recovery = {
+        "status": "incomplete" if record.get("status") != "completed" else (
+            "not_recovered_within_budget" if shift is not None and baseline is not None else "not_applicable"
+        ),
+        "threshold": threshold,
+        "confirmation_episode": None,
+        "episodes_since_shift": None,
+        "transitions_since_shift": None,
+    }
+    if shift is None or threshold is None:
+        return recovery
+    immediate = next((entry for entry in checkpoints if entry.get("role") == "immediate_shifted"), None)
+    if immediate is not None and immediate["mean_return"] >= threshold:
+        # The same pre-shift policy meets the criterion before adapting.
+        recovery["status"] = "not_observably_degraded"
+        return recovery
+    previous_qualified = False
+    for entry in checkpoints:
+        if not entry["shifted"] or entry.get("role") == "immediate_shifted":
+            continue
+        qualifies = entry["mean_return"] >= threshold
+        if qualifies and previous_qualified:
+            recovery.update(
+                status="recovered",
+                confirmation_episode=entry["episode"],
+                episodes_since_shift=entry["episode"] - shift["before_episode"] + 1,
+                transitions_since_shift=entry["training_transitions"] - shift["training_transitions_before_shift"],
+            )
+            break
+        previous_qualified = qualifies
+    return recovery
+
+
+def validate_poc1_adaptation(record, progress, *, completed):
+    """Reconcile evaluations and recovery against saved episode boundaries."""
+    evidence = record["reproducibility"].get("poc1_adaptation")
+    if evidence is None:
+        if "recovery" in record:
+            raise ValueError("Recovery has no checkpoint evidence")
+        return
+    if (record["poc"] != 1 or evidence["schema"] != ADAPTATION_SCHEMA
+            or evidence["evaluation_seeds"] != list(POC1_EVALUATION_SEEDS)):
+        raise ValueError("Unsupported PoC 1 adaptation settings")
+    online = progress.get("online_training", {})
+    episodes = online.get("episodes", [])
+    config = record["configuration"]
+    budget = config.get("transition_budget")
+    transitions = online.get("environment_transitions", 0)
+    checkpoints = evidence["checkpoints"]
+    shift = evidence["shift"]
+    if budget is None:
+        expected = [episode for episode in POC1_CHECKPOINTS if episode <= len(episodes)]
+        observed = [entry["episode"] for entry in checkpoints]
+        if shift is not None:
+            if len(episodes) < 60 or shift != {
+                "before_episode": 61, "training_transitions_before_shift": episodes[59]["phase_transition_end"],
+            }:
+                raise ValueError("Shift location disagrees with training history")
+        elif len(episodes) > 60:
+            raise ValueError("Missing environmental shift location")
+    else:
+        shift_step = config["shift_transition"]
+        checkpoints_at = config["evaluation_transitions"]
+        validate_transition_settings(budget, shift_step, checkpoints_at)
+        if transitions > budget or (completed and transitions != budget):
+            raise ValueError("Online training does not match the transition budget")
+        expected = []
+        if transitions >= shift_step:
+            expected.extend(((shift_step, "nominal_baseline"), (shift_step, "immediate_shifted")))
+        expected.extend((step, "post_shift") for step in checkpoints_at if step <= transitions)
+        observed = [(entry["training_transitions"], entry["role"]) for entry in checkpoints]
+        if shift is not None:
+            completed_at_shift = sum(ep["phase_transition_end"] <= shift_step for ep in episodes)
+            if transitions < shift_step or shift != {
+                "before_episode": completed_at_shift + 1, "training_transitions_before_shift": shift_step,
+            }:
+                raise ValueError("Shift location disagrees with the transition protocol")
+        elif transitions > shift_step:
+            raise ValueError("Missing transition-aligned environmental shift")
+    if observed != expected[:len(observed)] or (completed and observed != expected):
+        raise ValueError("Unexpected PoC 1 evaluation checkpoint sequence")
+
+    evaluation_seconds = 0.0
+    returns = {False: [], True: []}
+    for index, entry in enumerate(checkpoints):
+        episode = entry["episode"]
+        duration = entry["evaluation_seconds"]
+        step = entry["training_transitions"]
+        if budget is None:
+            expected_episode = episode
+            expected_step = episodes[episode - 1]["phase_transition_end"]
+            expected_shifted = episode > 60
+        else:
+            expected_episode = sum(ep["phase_transition_end"] <= step for ep in episodes)
+            expected_step = step
+            expected_shifted = entry["role"] != "nominal_baseline"
+        if (episode != expected_episode or step != expected_step
+                or entry["shifted"] is not expected_shifted
+                or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):
+            raise ValueError("Invalid checkpoint condition, duration or training exposure")
+        evaluation_seconds += duration
+        if entry["status"] == "incomplete" and not completed and index == len(checkpoints) - 1:
+            continue
+        values = entry["returns"]
+        if (entry["status"] != "completed" or len(values) != len(POC1_EVALUATION_SEEDS)
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in values)
+                or not math.isclose(mean(values), entry["mean_return"], rel_tol=1e-12)):
+            raise ValueError("Invalid PoC 1 checkpoint return summary")
+        returns[entry["shifted"]].extend(values)
+    for shifted, phase in ((False, "nominal_evaluation"), (True, "shifted_evaluation")):
+        recorded = progress.get(phase, {}).get("episode_rewards", [])
+        if returns[shifted] != (recorded if completed else recorded[:len(returns[shifted])]):
+            raise ValueError("Checkpoint returns disagree with independent evaluation history")
+    segment = record.get("training_timing", {}).get("segments", {}).get("online_training")
+    if segment is not None and not math.isclose(segment.get("evaluation_seconds", 0), evaluation_seconds):
+        raise ValueError("Training timing exclusion disagrees with checkpoint evaluation time")
+
+    indicators = evidence["indicators"]
+    if record["approach"] == "change_aware":
+        transitions = online.get("environment_transitions", 0)
+        nominal = shift["training_transitions_before_shift"] if shift else transitions
+        eligible = max(0, nominal - 500)
+        seen = indicators["eligible_pre_shift_transitions"]
+        triggers = indicators["pre_shift_triggers"]
+        if (indicators["warmup_transitions"] != 500 or indicators["threshold"] != 0.08
+                or type(seen) is not int or type(triggers) is not int
+                or not 0 <= triggers <= seen <= eligible or (completed and seen != eligible)):
+            raise ValueError("Invalid pre-shift change-indicator accounting")
+        first = indicators["first_post_shift_trigger"]
+        if first is not None:
+            index = first["episode"]
+            step = first["training_transition"]
+            if (shift is None or type(index) is not int or type(step) is not int
+                    or not shift["before_episode"] <= index <= len(episodes) + 1
+                    or not max(nominal, 500, episodes[index - 2]["phase_transition_end"] if index > 1 else 0) < step <= (
+                        episodes[index - 1]["phase_transition_end"] if index <= len(episodes) else transitions
+                    )):
+                raise ValueError("Invalid first eligible post-shift trigger")
+    elif indicators is not None:
+        raise ValueError("Fixed-frequency PoC 1 has no change-indicator results")
+    if record["recovery"] != poc1_recovery(record):
+        raise ValueError("Recovery outcome disagrees with checkpoint evidence")
+
+
 def compare_runs(left, right):
     """Compare only corresponding attempts using the same execution protocol."""
     a, b = left["reproducibility"], right["reproducibility"]
@@ -1122,6 +1756,16 @@ def compare_runs(left, right):
               and a["training_seed"] == b["training_seed"])
     if not common:
         return "UNVERIFIED", "Protocol, environment or training seed differs"
+    if left.get("measurement_schema_version") != right.get("measurement_schema_version"):
+        return "UNVERIFIED", "Measurement schemas differ"
+    if (left.get("timing_schema_version") != right.get("timing_schema_version")
+            or left.get("training_timing_mode") != right.get("training_timing_mode")):
+        return "UNVERIFIED", "Training timing modes or schemas differ"
+    timing_keys = ("transition_budget", "shift_transition", "evaluation_transitions")
+    if any(left["configuration"].get(key) != right["configuration"].get(key) for key in timing_keys):
+        return "UNVERIFIED", "PoC 1 interaction protocols differ"
+    if bool(a.get("poc1_adaptation")) != bool(b.get("poc1_adaptation")):
+        return "UNVERIFIED", "PoC 1 checkpoint protocols differ"
     if left.get("timeout_seconds") != right.get("timeout_seconds"):
         return "UNVERIFIED", "Attempt time allowances differ"
     if left["poc"] == right["poc"] == 1 and left["approach"] != right["approach"]:
@@ -1154,7 +1798,7 @@ class AttemptTimeout(Exception):
 
 
 class AttemptExecution:
-    def __init__(self, timeout_seconds=None):
+    def __init__(self, timeout_seconds=None, *, training_timing_mode="off"):
         if timeout_seconds is not None and (
             not math.isfinite(timeout_seconds) or timeout_seconds <= 0
         ):
@@ -1165,6 +1809,9 @@ class AttemptExecution:
         self.timeout_phase = None
         self.phase = "setup"
         self.progress = {}
+        self.training_timing_mode = training_timing_mode
+        self.training_timing_enabled = training_timing_mode == "cpu_wall"
+        self.training_segments = {}
 
     def check(self, elapsed=None):
         # A blocked call cannot be preempted. Record the first observed overrun
@@ -1183,27 +1830,84 @@ class AttemptExecution:
         self.phase = name
         self.check()
 
+    @contextmanager
+    def training_segment(self):
+        if not self.training_timing_enabled:
+            yield
+            return
+        segment = {
+            "start_offset_seconds": perf_counter() - self.started,
+            "status": "incomplete",
+            "components": {},
+        }
+        self.training_segments[self.phase] = segment
+        try:
+            yield
+            segment["status"] = "complete"
+        finally:
+            # Capture partial wall time before environment cleanup or publication.
+            segment["end_offset_seconds"] = perf_counter() - self.started
+
+    def record_component(self, name, started):
+        elapsed = perf_counter() - started
+        components = self.training_segments[self.phase]["components"]
+        item = components.setdefault(name, {"seconds": 0.0, "samples": 0})
+        item["seconds"] += elapsed
+        item["samples"] += 1
+
+    def training_timing(self):
+        mode = self.training_timing_mode
+        return {
+            "mode": mode,
+            "availability": {
+                "off": "disabled", "cpu_wall": "measured", "cuda_unavailable": "unsupported_device"
+            }[mode],
+            "unit": "seconds",
+            "clock_domain": "host_monotonic" if self.training_timing_enabled else None,
+            "segments": self.training_segments,
+        }
+
     def counters(self):
         return self.progress.setdefault(self.phase, {
             "environment_transitions": 0,
             "completed_episodes": 0,
             "episode_rewards": [],
             "partial_episode_reward": None,
+            "partial_episode_transitions": 0,
+            "episodes": [],
+            "scheduled_policy_updates": 0,
+            "attempted_policy_updates": 0,
+            "skipped_policy_updates": 0,
             "optimizer_updates": {},
         })
 
-    def transition(self, reward, done):
+    def transition(self, reward, done, *, shifted=False, mixed=False):
         counts = self.counters()
         counts["environment_transitions"] += 1
         partial = counts["partial_episode_reward"]
         total = (0.0 if partial is None else partial) + float(reward)
+        counts["partial_episode_transitions"] += 1
         if done:
             counts["completed_episodes"] += 1
             counts["episode_rewards"].append(total)
+            counts["episodes"].append({
+                "phase": self.phase,
+                "episode_index": counts["completed_episodes"],
+                "length": counts["partial_episode_transitions"],
+                "return": total,
+                "phase_transition_end": counts["environment_transitions"],
+                "regime": "mixed" if mixed else "shifted" if shifted else "nominal",
+            })
             counts["partial_episode_reward"] = None
+            counts["partial_episode_transitions"] = 0
         else:
             counts["partial_episode_reward"] = total
         self.check()
+
+    def schedule_policy_updates(self, count):
+        # Two calls may be scheduled before the first runs. A timeout in that
+        # first call must not count the second as an attempt.
+        self.counters()["scheduled_policy_updates"] += count
 
     def optimizer_step(self, name):
         updates = self.counters()["optimizer_updates"]
@@ -1309,6 +2013,8 @@ def parse_experiment_args(argv=None):
         ),
     )
     parser.add_argument("--poc", type=int, choices=POC_SETTINGS, help="Run just this PoC.")
+    parser.add_argument("--transition-protocol", action="store_true",
+                        help="Use matched final interaction budgets (requires --poc 1).")
     parser.add_argument(
         "--runs", type=int,
         help="Repeated executions per selected PoC (default: 1). " + REPETITION_NOTE,
@@ -1316,6 +2022,10 @@ def parse_experiment_args(argv=None):
     parser.add_argument(
         "--timeout", type=float, metavar="SECONDS",
         help="Cooperative per-attempt deadline (default: unlimited). Blocked calls can overrun.",
+    )
+    parser.add_argument(
+        "--training-timing", choices=("auto", "off"), default=None,
+        help="Stage 3B CPU training timings (default: auto). CUDA timing is unavailable.",
     )
     parser.add_argument("--storage-info", action="store_true",
                         help="Read-only report of generated data and free disk space.")
@@ -1326,6 +2036,8 @@ def parse_experiment_args(argv=None):
     parser.add_argument("--verify-results", type=Path, nargs="+", metavar="BATCH_DIR",
                         help="Read-only verification of one or more Phase 2 batch directories.")
     args = parser.parse_args(argv)
+    if args.transition_protocol and (args.poc != 1 or args.verify_results or args.storage_info):
+        parser.error("--transition-protocol requires --poc 1 and cannot be used with read-only commands")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be a finite positive number of seconds")
     for option, value in (
@@ -1336,7 +2048,7 @@ def parse_experiment_args(argv=None):
     if args.storage_info and args.verify_results:
         parser.error("--storage-info cannot be combined with --verify-results")
     if (args.storage_info or args.verify_results) and any(
-        value is not None for value in (args.poc, args.runs, args.timeout)
+        value is not None for value in (args.poc, args.runs, args.timeout, args.training_timing)
     ):
         parser.error("Read-only commands cannot be combined with training options")
     if args.runs is None:
@@ -1399,12 +2111,15 @@ def run_poc_trial(poc, settings, run_index, batch_dir, metadata, records, previo
             "configuration": config,
             "started_at_utc": datetime.now(timezone.utc).isoformat(),
             "reproducibility": {},
+            "measurement_schema_version": MEASUREMENT_SCHEMA,
             "individual_verification": {"status": "UNVERIFIED"},
             "cross_run_verification": {"status": "UNVERIFIED", "reason": "No compatible saved counterpart"},
         }
         interruption = None
         print(f"\nPoC {poc} | Run {run_index} | {approach.replace('_', ' ')}")
-        execution = AttemptExecution(metadata.get("timeout_seconds"))
+        execution = AttemptExecution(
+            metadata.get("timeout_seconds"), training_timing_mode=metadata["training_timing_mode"]
+        )
         try:
             execution.check()
             if poc == 1:
@@ -1441,6 +2156,16 @@ def run_poc_trial(poc, settings, run_index, batch_dir, metadata, records, previo
             try:
                 json.dumps(metrics, allow_nan=False)
                 validate_completed_run(record)
+                record["measurements"] = measure_progress(execution.progress, poc)
+                validate_measurements(record, execution.progress, completed=True)
+                record["training_timing"] = execution.training_timing()
+                record["training_timing_metrics"] = timing_metrics(record)
+                validate_training_timing(record, execution.progress, completed=True)
+                if poc == 1:
+                    completed_record = {**record, "status": "completed"}
+                    record["recovery"] = poc1_recovery(completed_record)
+                    completed_record["recovery"] = record["recovery"]
+                    validate_poc1_adaptation(completed_record, execution.progress, completed=True)
             except (ValueError, TypeError, KeyError) as error:
                 record["individual_verification"] = {"status": "FAILED", "reason": str(error)}
                 raise
@@ -1479,12 +2204,66 @@ def run_poc_trial(poc, settings, run_index, batch_dir, metadata, records, previo
             )
             print(f"Run failed ({type(error).__name__}): {error}", file=sys.stderr)
 
+        if record["reproducibility"].get("poc1_adaptation") is not None:
+            record["recovery"] = poc1_recovery(record)
+            recovery = record["recovery"]
+            if recovery["status"] == "recovered":
+                print(f"  Recovery confirmed after {recovery['episodes_since_shift']} shifted episodes "
+                      f"and {recovery['transitions_since_shift']} training transitions.")
+            else:
+                print(f"  Recovery: {recovery['status'].replace('_', ' ')}.")
         attempt_observation = execution.observation()
         attempt_observation["termination_reason"] = (
             record["error"]["message"] if "error" in record else "Configured budget completed"
         )
         # Failure evidence may contain non-finite values; keep them as strings for strict JSON.
         record["attempt_execution"] = json.loads(json.dumps(attempt_observation), parse_constant=str)
+        if "measurements" not in record:
+            try:
+                record["measurements"] = measure_progress(execution.progress, poc)
+            except (ValueError, TypeError, KeyError) as error:
+                record["measurements"] = None
+                record["individual_verification"] = {"status": "FAILED", "reason": str(error)}
+        # Keep invalid numerical evidence compatible with strict JSON.
+        record["measurements"] = json.loads(json.dumps(record["measurements"]), parse_constant=str)
+        record.setdefault("training_timing", execution.training_timing())
+        if "training_timing_metrics" not in record:
+            try:
+                record["training_timing_metrics"] = (
+                    timing_metrics(record) if record["measurements"] is not None else None
+                )
+            except (ValueError, TypeError, KeyError, ZeroDivisionError) as error:
+                record["training_timing_metrics"] = None
+                record["individual_verification"] = {"status": "FAILED", "reason": str(error)}
+        if record["status"] != "completed" and record["training_timing_metrics"] is not None:
+            try:
+                validate_training_timing(
+                    record, execution.progress, completed=False, attempt_elapsed=attempt_observation["elapsed_seconds"]
+                )
+            except (ValueError, TypeError, KeyError, ZeroDivisionError) as error:
+                record["individual_verification"] = {"status": "FAILED", "reason": str(error)}
+                print(f"Partial training timing failed validation: {error}", file=sys.stderr)
+        # Preserve invalid raw evidence in strict JSON instead of dropping the attempt.
+        for key in ("training_timing", "training_timing_metrics"):
+            record[key] = json.loads(json.dumps(record[key]), parse_constant=str)
+        total_time = (record["training_timing_metrics"] or {}).get("training_seconds")
+        if isinstance(total_time, (int, float)):
+            print(f"  Training-only wall time: {total_time:.3f} s")
+        else:
+            availability = record["training_timing"]["availability"]
+            reason = "incomplete training" if availability == "measured" else availability.replace("_", " ")
+            print(f"  Complete training timing unavailable ({reason}).")
+        m = record["measurements"]
+        if m is not None:
+            rate = m["online_dqn_steps_per_transition"]
+            rate_text = f"{rate:.4f}" if isinstance(rate, (int, float)) else "N/A"
+            print(
+                f"  Observed transitions: {m['total_transitions']} total "
+                f"({m['dataset_transitions']} collection, {m['online_transitions']} online, "
+                f"{m['evaluation_transitions']} evaluation) | DQN steps: {m['dqn_steps']} "
+                f"({m['offline_dqn_steps']} offline, {m['online_dqn_steps']} online) "
+                f"| predictor steps: {m['predictor_steps']} | online DQN steps/transition: {rate_text}"
+            )
         allowance = attempt_observation["timeout_seconds"]
         allowance_text = "Unlimited" if allowance is None else f"{allowance:g} s"
         elapsed = attempt_observation["elapsed_seconds"]
@@ -1525,6 +2304,12 @@ def write_batch_summary(batch_dir, records, poc, metadata):
         raise ValueError("Cannot aggregate incompatible experimental protocols")
     if any(record.get("timeout_seconds") != metadata.get("timeout_seconds") for record in records):
         raise ValueError("Cannot aggregate different attempt time allowances")
+    if any(record.get("measurement_schema_version") != metadata.get("measurement_schema_version")
+           for record in records):
+        raise ValueError("Cannot aggregate incompatible measurement schemas")
+    if any((record.get("timing_schema_version"), record.get("training_timing_mode")) !=
+           (metadata.get("timing_schema_version"), metadata.get("training_timing_mode")) for record in records):
+        raise ValueError("Cannot aggregate incompatible training timing modes or schemas")
     # A result is usable only if computation finished and its JSON was published.
     saved_results = [
         record for record in records
@@ -1555,6 +2340,9 @@ def write_batch_summary(batch_dir, records, poc, metadata):
             "batch_id": metadata["batch_id"],
             "poc": poc,
             "protocol_version": metadata["protocol_version"],
+            "measurement_schema_version": metadata.get("measurement_schema_version"),
+            "timing_schema_version": metadata.get("timing_schema_version"),
+            "training_timing_mode": metadata.get("training_timing_mode"),
             "approach": approach,
             "planned_runs": metadata["requested_runs"],
             "timeout_seconds": metadata.get("timeout_seconds"),
@@ -1568,6 +2356,13 @@ def write_batch_summary(batch_dir, records, poc, metadata):
             "unsaved_run_indices": " ".join(str(record["run_index"]) for record in unsaved),
             "aggregate_runs": len(usable),
             "statistics_scope": "per approach, saved completed runs only; unsuccessful attempts excluded",
+            "recovered": sum(record.get("recovery", {}).get("status") == "recovered" for record in usable),
+            "not_observably_degraded": sum(
+                record.get("recovery", {}).get("status") == "not_observably_degraded" for record in usable
+            ),
+            "not_recovered_within_budget": sum(
+                record.get("recovery", {}).get("status") == "not_recovered_within_budget" for record in usable
+            ),
             "failed": sum(record["status"] == "failed" for record in attempts),
             "timeouts": sum(record["status"] == "timeout" for record in attempts),
             "interrupted": sum(record["status"] == "interrupted" for record in attempts),
@@ -1579,6 +2374,16 @@ def write_batch_summary(batch_dir, records, poc, metadata):
             values = [record["metrics"][metric] for record in usable if metric in record["metrics"]]
             row[f"{metric}_mean"] = mean(values) if values else None
             row[f"{metric}_std"] = stdev(values) if len(values) > 1 else None
+        for metric in MEASUREMENT_COLUMNS:
+            values = [record["measurements"][metric] for record in usable if record["measurements"][metric] is not None]
+            row[f"{metric}_mean"] = mean(values) if values else None
+            row[f"{metric}_std"] = stdev(values) if len(values) > 1 else None
+        for metric in TIMING_COLUMNS:
+            samples = [record["training_timing_metrics"][metric] for record in usable
+                       if record["training_timing_metrics"][metric] is not None]
+            row[f"{metric}_samples"] = len(samples)
+            row[f"{metric}_mean"] = mean(samples) if samples else None
+            row[f"{metric}_std"] = stdev(samples) if len(samples) > 1 else None
         # Older records may lack attempt timing. Count only measured, valid completions.
         durations = [
             record["attempt_execution"]["elapsed_seconds"] for record in usable
@@ -1599,6 +2404,14 @@ def write_batch_summary(batch_dir, records, poc, metadata):
         writer.writeheader()
         writer.writerows(rows)
         publish_result_file(batch_dir / "summary.csv", output.getvalue())
+    if poc == 1 and metadata.get("timing_schema_version") == TIMING_SCHEMA:
+        pairs = paired_timing_rows(saved_results)
+        with StringIO(newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=PAIR_COLUMNS)
+            writer.writeheader()
+            writer.writerows(pairs)
+            publish_result_file(batch_dir / "timing_pairs.csv", output.getvalue())
+        print(f"  Compatible paired reductions saved: {len(pairs)}")
 
     for row in rows:
         print(
@@ -1656,8 +2469,39 @@ def verify_saved_results(batch_dirs):
                 raise ValueError("summary.csv is missing. Select the batch subdirectory inside the PoC folder")
             with summary_path.open(encoding="utf-8", newline="") as source:
                 rows = list(csv.DictReader(source))
-            if not rows or any(row.get("protocol_version") != PROTOCOL_VERSION for row in rows):
-                raise ValueError("Unsupported or missing CSV protocol")
+            if not rows:
+                raise ValueError("CSV has no summary rows")
+            protocol = rows[0].get("protocol_version")
+            schema = rows[0].get("measurement_schema_version")
+            timing_schema = rows[0].get("timing_schema_version")
+            timing_mode = rows[0].get("training_timing_mode")
+            if (timing_schema not in (None, TIMING_SCHEMA)
+                    or (timing_schema == TIMING_SCHEMA and schema != MEASUREMENT_SCHEMA)
+                    or (timing_schema is None and timing_mode is not None)
+                    or (timing_schema == TIMING_SCHEMA and timing_mode not in (
+                        "cpu_wall", "off", "cuda_unavailable"
+                    ))
+                    or any((row.get("timing_schema_version"), row.get("training_timing_mode")) !=
+                           (timing_schema, timing_mode) for row in rows)):
+                raise ValueError("Unsupported or mixed training timing schema or mode")
+            if timing_schema is None:
+                if any(f"{metric}_samples" in rows[0] for metric in TIMING_COLUMNS):
+                    raise ValueError("Training timing statistics have no schema")
+                print(f"{folder}: Stage 3B training timing unavailable (historical export)")
+            if protocol not in (None, PROTOCOL_VERSION) or any(
+                row.get("protocol_version") != protocol for row in rows
+            ):
+                raise ValueError("Unsupported or mixed CSV protocol")
+            if schema not in (None, MEASUREMENT_SCHEMA) or any(
+                row.get("measurement_schema_version") != schema for row in rows
+            ) or (schema and protocol is None):
+                raise ValueError("Unsupported or mixed CSV measurement schema")
+            # Phase 1 has no seed protocol field; Phase 1 and Phase 2 lack
+            # Stage 3A episode lengths and schedule evidence.
+            if schema is None:
+                if any(f"{metric}_mean" in rows[0] for metric in MEASUREMENT_COLUMNS):
+                    raise ValueError("Stage 3A CSV measurements have no schema")
+                print(f"{folder}: Stage 3A measurements unavailable (historical export)")
             batch_records = []
             # Wall time spans the invocation's work, including unsuccessful attempts
             # and export of run logs. It cannot be reconstructed by summing runs.
@@ -1669,7 +2513,10 @@ def verify_saved_results(batch_dirs):
                     raise ValueError("Invalid batch wall-clock duration")
                 batch_metadata = json.loads(batch_metadata_path.read_text(encoding="utf-8"))
                 if (batch_metadata["batch_id"] != rows[0]["batch_id"]
-                        or batch_metadata["protocol_version"] != PROTOCOL_VERSION
+                        or batch_metadata.get("protocol_version") != protocol
+                        or batch_metadata.get("measurement_schema_version") != schema
+                        or batch_metadata.get("timing_schema_version") != timing_schema
+                        or batch_metadata.get("training_timing_mode") != timing_mode
                         or batch_metadata["poc"] != int(rows[0]["poc"])
                         or batch_metadata["batch_wall_seconds"] != wall_seconds):
                     raise ValueError("CSV batch wall-clock duration or identity differs from batch.json")
@@ -1685,16 +2532,26 @@ def verify_saved_results(batch_dirs):
                     raise ValueError(f"Non-finite JSON number: {token}")
                 try:
                     record = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_nonfinite)
-                    if (record["protocol_version"] != PROTOCOL_VERSION or record["export_status"] != "saved"
+                    if (record.get("protocol_version") != protocol or record["export_status"] != "saved"
                             or record["batch_id"] != rows[0]["batch_id"]
                             or record["poc"] != int(rows[0]["poc"])
                             or record["requested_runs"] != int(rows[0]["planned_runs"])
                             or not 1 <= record["run_index"] <= record["requested_runs"]
                             or record["approach"] not in POC_APPROACHES[record["poc"]]):
-                        raise ValueError("Record does not belong to this Phase 2 batch")
+                        raise ValueError("Record does not belong to this batch or protocol")
+                    if (record.get("timing_schema_version"), record.get("training_timing_mode")) != (
+                        timing_schema, timing_mode
+                    ):
+                        raise ValueError("Training timing mode or schema differs from batch")
+                    if timing_schema is None and "training_timing" in record:
+                        raise ValueError("Training timing evidence has no schema")
+                    if record.get("measurement_schema_version") != schema:
+                        raise ValueError("Record measurement schema differs from batch")
+                    if schema is None and "measurements" in record:
+                        raise ValueError("Stage 3A JSON measurements have no schema")
                     if batch_environment is None:
-                        batch_environment = record["execution_environment"]
-                    if (record["execution_environment"] != batch_environment
+                        batch_environment = record.get("execution_environment")
+                    if (record.get("execution_environment") != batch_environment
                             or configurations.setdefault(record["approach"], record["configuration"])
                             != record["configuration"]):
                         raise ValueError("Incompatible execution environment or configuration in batch")
@@ -1702,7 +2559,7 @@ def verify_saved_results(batch_dirs):
                         raise ValueError("Record timeout allowance differs from CSV")
                     # Earlier Phase 2 records were unlimited and have no timing block.
                     timing = record.get("attempt_execution")
-                    if timing is None and (allowance is not None or record["status"] == "timeout"):
+                    if timing is None and (schema or allowance is not None or record["status"] == "timeout"):
                         raise ValueError("Missing attempt timing evidence")
                     if timing is not None:
                         elapsed = timing["elapsed_seconds"]
@@ -1720,16 +2577,44 @@ def verify_saved_results(batch_dirs):
                         ):
                             raise ValueError("Completed attempt exceeded its allowance")
                     batch_records.append(record)
+                    if schema == MEASUREMENT_SCHEMA:
+                        validate_measurements(record, timing["progress_by_phase"],
+                                              completed=record["status"] == "completed")
+                    if timing_schema == TIMING_SCHEMA:
+                        validate_training_timing(
+                            record, timing["progress_by_phase"], completed=record["status"] == "completed",
+                            attempt_elapsed=timing["elapsed_seconds"],
+                        )
+                    validate_poc1_adaptation(
+                        record, timing["progress_by_phase"] if timing else {},
+                        completed=record["status"] == "completed",
+                    )
                     if record["status"] != "completed":
                         if record["status"] not in ("failed", "interrupted", "timeout"):
                             raise ValueError("Unknown attempt status")
                         for verification in ("individual_verification", "cross_run_verification"):
-                            if record[verification]["status"] == "FAILED":
+                            if record.get(verification, {}).get("status") == "FAILED":
                                 print(f"{path.name}: FAILED ({record[verification]['reason']})", file=sys.stderr)
                                 failed = True
                         print(f"{path.name}: NOT_APPLICABLE (attempt {record['status']} excluded from statistics)")
                         continue
+                    if protocol is None:
+                        validate_reward_metrics(record)
+                        continue
                     validate_completed_run(record)
+                    if schema is None and timing and "progress_by_phase" in timing:
+                        historical = timing["progress_by_phase"]
+                        total = sum(counts["optimizer_updates"].get("dqn", 0) for counts in historical.values())
+                        if total != record["metrics"]["policy_updates"]:
+                            raise ValueError("Historical DQN phase counts disagree with the update summary")
+                        for phase, reward_key in (
+                            ("online_training", "training_rewards"), ("nominal_evaluation", "stable_rewards"),
+                            ("shifted_evaluation", "shifted_rewards"),
+                        ):
+                            if reward_key in record["metrics"] and historical.get(phase, {}).get(
+                                "episode_rewards"
+                            ) != record["metrics"][reward_key]:
+                                raise ValueError(f"Historical {phase} returns disagree with the summary")
                     if (record["individual_verification"]["status"] != "PASSED"
                             or record["cross_run_verification"]["status"] not in (
                                 "PASSED", "UNVERIFIED", "NOT_APPLICABLE"
@@ -1815,6 +2700,46 @@ def verify_saved_results(batch_dirs):
                             value is not None and (not actual or not np.isclose(float(actual), value, rtol=1e-12, atol=1e-12))
                         ):
                             raise ValueError(f"CSV {row['approach']} {metric}_{suffix} differs from JSON")
+                if schema == MEASUREMENT_SCHEMA:
+                    # Recalculate each CSV summary from the reconciled JSON evidence.
+                    for metric in MEASUREMENT_COLUMNS:
+                        samples = [r["measurements"][metric] for r in usable
+                                   if r["measurements"][metric] is not None]
+                        for suffix, expected in (
+                            ("mean", float(np.mean(samples)) if samples else None),
+                            ("std", float(np.std(samples, ddof=1)) if len(samples) > 1 else None),
+                        ):
+                            actual = row[f"{metric}_{suffix}"]
+                            if (expected is None and actual != "") or (
+                                expected is not None and (not actual or not math.isclose(
+                                    float(actual), expected, rel_tol=1e-12, abs_tol=1e-12
+                                ))
+                            ):
+                                raise ValueError(f"CSV {row['approach']} {metric}_{suffix} differs from JSON")
+                if timing_schema == TIMING_SCHEMA:
+                    # Recalculate from validated individual timing evidence, never
+                    # from the CSV's aggregate values.
+                    for metric in TIMING_COLUMNS:
+                        values = [r["training_timing_metrics"][metric] for r in usable
+                                  if r["training_timing_metrics"][metric] is not None]
+                        if int(row[f"{metric}_samples"]) != len(values):
+                            raise ValueError(f"CSV {metric} timing sample count differs from JSON")
+                        for suffix, expected_value in (
+                            ("mean", float(np.mean(values)) if values else None),
+                            ("std", float(np.std(values, ddof=1)) if len(values) > 1 else None),
+                        ):
+                            actual = row[f"{metric}_{suffix}"]
+                            if (expected_value is None and actual != "") or (
+                                expected_value is not None and (not actual or not math.isclose(
+                                    float(actual), expected_value, rel_tol=1e-12, abs_tol=1e-12
+                                ))
+                            ):
+                                raise ValueError(f"CSV {metric}_{suffix} differs from timing evidence")
+                for outcome in ("recovered", "not_recovered_within_budget", "not_observably_degraded"):
+                    if outcome in row and int(row[outcome]) != sum(
+                        r.get("recovery", {}).get("status") == outcome for r in usable
+                    ):
+                        raise ValueError(f"CSV {outcome} count differs from checkpoint evidence")
                 duration_fields = {
                     "duration_samples", "attempt_seconds_mean", "attempt_seconds_std",
                     "attempt_seconds_min", "attempt_seconds_max",
@@ -1847,6 +2772,17 @@ def verify_saved_results(batch_dirs):
                 if any(row["complete_pair_indices"] != " ".join(map(str, complete))
                        or row["incomplete_pair_indices"] != " ".join(map(str, incomplete)) for row in rows):
                     raise ValueError("CSV pair indices differ from attempt evidence")
+            if timing_schema == TIMING_SCHEMA and rows[0]["poc"] == "1":
+                expected_pairs = paired_timing_rows([r for r in batch_records if r["status"] == "completed"])
+                with (folder / "timing_pairs.csv").open(encoding="utf-8", newline="") as source:
+                    reader = csv.DictReader(source)
+                    pairs = list(reader)
+                expected_cells = [
+                    {key: "" if value is None else str(value) for key, value in row.items()}
+                    for row in expected_pairs
+                ]
+                if reader.fieldnames != list(PAIR_COLUMNS) or pairs != expected_cells:
+                    raise ValueError("Saved paired reductions differ from compatible attempt evidence")
             print(f"{folder}: PASSED (saved aggregate consistency)")
         except (OSError, ValueError, TypeError, KeyError, BadZipFile, EOFError) as error:
             print(f"{folder}: FAILED ({error})", file=sys.stderr)
@@ -1916,13 +2852,19 @@ def main(argv=None):
             # Git metadata is optional. An empty status from Git means clean.
             pass
 
+    training_timing_mode = "off" if args.training_timing == "off" else (
+        "cpu_wall" if device.type == "cpu" else "cuda_unavailable"
+    )
     metadata = {
         "batch_id": batch_id,
+        "timing_schema_version": TIMING_SCHEMA,
+        "training_timing_mode": training_timing_mode,
         "batch_started_at_utc": started_at.isoformat(),
         "requested_runs": args.runs,
         "timeout_seconds": args.timeout,
         "repetition_note": REPETITION_NOTE,
         "protocol_version": PROTOCOL_VERSION,
+        "measurement_schema_version": MEASUREMENT_SCHEMA,
         "execution_environment": execution_environment(),
         "git": git,
     }
@@ -1941,7 +2883,10 @@ def main(argv=None):
             previous_records = [record for _, earlier in batches.values() for record in earlier]
             batches[poc] = (batch_dir, records)
             for run_index in range(1, args.runs + 1):
-                run_poc_trial(poc, POC_SETTINGS[poc], run_index, batch_dir, metadata, records, previous_records)
+                settings = POC_SETTINGS[poc]
+                if args.transition_protocol:
+                    settings = {**settings, **POC1_TRANSITION_SETTINGS}
+                run_poc_trial(poc, settings, run_index, batch_dir, metadata, records, previous_records)
             if any(
                 record["status"] != "completed" or record["export_status"] != "saved"
                 for record in records
