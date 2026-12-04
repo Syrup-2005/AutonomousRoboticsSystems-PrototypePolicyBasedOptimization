@@ -1,0 +1,12 @@
+# Local research artifacts and export staging files
+/results/
+/datasets/
+*.tmp
+
+# Python interpreter and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
