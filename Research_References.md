@@ -1,6 +1,6 @@
 # Research References and Methodology Learning Register
 
-This living register connects the academic literature, the CartPole methods implemented through Phase 3, and the evidence needed for the final report and Demo 2. PoC 4 adds online BipedalWalker SAC. PoC 5 adds offline BipedalWalker SAC. PoC 6 hybrid learning remains proposed.
+This living register connects the academic literature, the CartPole methods implemented through Phase 3, and the evidence needed for the final report and Demo 2. PoC 4 adds online BipedalWalker SAC. PoC 5 adds offline BipedalWalker SAC. PoC 6 continues the same pretraining with fixed-frequency online SAC fine-tuning.
 
 ## Reading and attribution conventions
 
@@ -276,6 +276,15 @@ The shift can occur within an episode; no reset, extra transition or artificial 
 - **Development evidence:** The verified 50,000-transition artifact contained nine complete clean heuristic rollouts scoring at least +200. None of the complete noisy or random rollouts reached +200. This documents mixed-quality data, with strong demonstrations concentrated in the clean subset. Three-cycle smoke tests checked execution and reproducibility. Final policy quality and budget adequacy remain open until longer approved pilots.
 
 
+### 14. PoC 6 offline-to-online SAC
+
+- **Conceptual:** PoC 6 starts online learning from the same state that PoC 5 evaluates. It keeps Adam's running statistics and the entropy temperature, so moving online continues optimisation from the pretraining boundary. A new, separately seeded set of streams controls online terrain, actor exploration, replay sampling and SAC updates.
+- **Mathematical:** For `n` online insertions, the number of offline transitions resident in the 100,000-slot FIFO buffer is `max(0, min(50,000, 100,000 − n))`. The sampling probability for any one resident entry is `1 / min(100,000, 50,000 + n)` per draw. For example, after 50,001 insertions, 49,999 offline transitions remain. After 100,000 insertions, all resident experience is online. The ratio is determined by capacity and insertion order.
+- **Implementation:** `load_walker_offline_replay` places the full verified dataset at the beginning of the buffer. `pretrain_walker_sac` or `restore_walker_pretraining` supplies the same learning state to `run_poc6_bipedalwalker`. The loader validates the PoC 5 attempt's dataset, configuration, seeds and checkpoint before copying its tensors and optimiser state. The online phase uses one SAC cycle per transition, keeps commanded actions in replay, and changes simulator commands beginning with the first transition after the shift boundary. Frozen evaluation uses separate environments and matched seeds.
+- **Recovery and timing:** Apply the PoC 4 criterion at the online shift boundary using that policy's nominal mean. The earlier pretrained nominal and scaled evaluations measure the offline policy's robustness. They do not set the recovery threshold. Count inherited offline cycles as historical work when loading a checkpoint. Current measured training time then starts with online fine-tuning. Checkpoint loading and evaluation are reported separately.
+- **Attribution and limitations:** SAC and uniform replay reuse established methods. The replay capacity, FIFO handover, shift boundary and evaluation schedule are project decisions. The archive gives a reproducible starting point, while fixed-data value overestimation can carry into fine-tuning. Replacing offline data can also remove useful demonstrations. This comparison measures the effect of adding online learning to the pretrained policy under the selected protocol. It cannot isolate computational benefits of a change-aware update schedule, which PoC 6 does not use. See **SAC-EXT** and **OFFLINE** for the underlying method and limitations.
+
+
 ## Evidence map and outstanding work
 
 | Candidate report claim | Source and code | Evidence or limitation |
@@ -289,6 +298,6 @@ The shift can occur within an episode; no reset, extra transition or artificial 
 - Review Liu et al. and Gerogiannis et al. before citing their specific methods or findings.
 - Complete reading of the relevant PURE, HOLD, LCPO, and change-detection sections. Record the exact assumptions and clarify actual design influence separately from similarities identified later.
 - Obtain Page's original text and compare Padakandla's journal and manuscript versions before attributing detailed methods or results.
-- Review offline-to-online implications and verify corresponding pretraining boundaries when implementing PoC 6. Test nominal performance and dataset coverage before approving final experiments.
+- Review the implications of replacing offline replay with online transitions and test nominal performance, dataset coverage and budgets during Phase 7 before approving final experiments.
 - Before reporting novelty, compare the actual mechanism against related methods and document what was adopted, what was independently developed, and what the evidence supports.
 - For Demo 2, practise explaining the Bellman target, why scheduled and returned steps differ, why online transitions are the ratio denominator, and why residual spikes and shorter runs do not independently prove adaptation. Record AI-assisted contributions and owner decisions for university disclosure.
