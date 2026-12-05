@@ -1,6 +1,6 @@
 # Research References and Methodology Learning Register
 
-This living register connects the academic literature, the CartPole methods implemented through Phase 3, and the evidence needed for the final report and Demo 2. PoC 4 adds online BipedalWalker SAC. Offline and hybrid BipedalWalker methods remain proposed.
+This living register connects the academic literature, the CartPole methods implemented through Phase 3, and the evidence needed for the final report and Demo 2. PoC 4 adds online BipedalWalker SAC. PoC 5 adds offline BipedalWalker SAC. PoC 6 hybrid learning remains proposed.
 
 ## Reading and attribution conventions
 
@@ -150,7 +150,7 @@ Aviral Kumar, Aurick Zhou, George Tucker, and Sergey Levine (2020), *Advances in
 - **Bibliographic status:** Confirmed peer-reviewed NeurIPS publication.
 - **Original-paper access:** Original proceedings paper accessed.
 - **Scope reviewed:** Abstract and opening of Section 3. Objective variants, lower-bound assumptions and benchmark details remain pending.
-- **Implementation relevance status:** Future Phase 5 candidate and limitation context for PoCs 2 and 3. CQL adds a conservative value penalty intended to limit overestimation for poorly supported actions. The prototype’s offline phase uses ordinary DQN without this penalty. Review dataset coverage, off-policy evaluation, and offline-to-online methods before choosing any BipedalWalker method.
+- **Implementation relevance status:** Limitation context for PoCs 2, 3 and 5. CQL adds a conservative value penalty intended to limit overestimation for poorly supported actions. The CartPole offline stages use ordinary DQN. PoC 5 uses vanilla SAC with a fixed dataset. Neither applies the CQL penalty.
 
 ## Technical documentation and engineering decisions
 
@@ -266,6 +266,16 @@ The shift can occur within an episode; no reset, extra transition or artificial 
 
 **PoC 4 reduced pilot.** One matched CPU pair used 1,600 transitions per arm, a boundary at 900, 400 random warmup transitions, and one PyTorch intra-op thread. Fixed-frequency returned 1,200 SAC cycles, and change-aware returned 331 cycles plus 1,500 predictor steps. Training throughput was 62.0 and 147.2 transitions/s. Predictor inference and training calls used 2.68 s of the change-aware arm's 10.87 s training segment. Nominal, immediate shifted, and final shifted means were −19.35/−14.14/−19.24 and −111.79/−112.19/−111.95, respectively. Neither nominal mean met the provisional +200 screen. The lower update count and shorter run cannot establish an efficiency gain at comparable policy quality. A longer nominal-learning and throughput pilot is needed before approving the planning budget.
 
+### 13. PoC 5 fixed-data SAC and robustness evaluation
+
+- **Conceptual:** A frozen dataset provides examples of walking, stumbling and random motion before training begins. The collector runs Gymnasium's bundled heuristic directly, with no preliminary model training. PoC 5 reuses the online SAC objectives and updates the policy entirely from that dataset.
+- **Mathematical:** For nominal commands in the noisy subset, each component becomes `clip(a + ε, −1, 1)`, with independently drawn Gaussian noise of standard deviation 0.05 in command units. The budgets are 30,000 clean, 15,000 noisy and 5,000 random transitions. A cycle completes after the joint critic step, actor step, temperature step and target critic update. The Bellman target bootstraps for time-limit truncations and quota cutoffs. Actual terminations mask the continuation value.
+- **Implementation:** `collect_walker_dataset` checks the controller on separate terrain seeds, records real end flags and publishes the checksummed nominal data. `load_walker_offline_replay` validates it before populating private replay. `pretrain_walker_sac` draws seeded minibatches with no simulator access. Its saved boundary contains actor, critics, target critics, temperature and Adam state. `walker_checkpoint` evaluates the frozen actor deterministically on the same ten terrain seeds before comparing nominal and 70%-scaled command conditions. For each condition the mean is the sum of ten undiscounted episode returns divided by ten.
+- **Interpretation:** The difference between the two evaluations measures sensitivity of a frozen policy to command scaling, which can also affect the action penalty. It provides no measure of adaptation. Vanilla SAC can select actions poorly covered by the dataset and overestimate their value. CQL addresses this concern in the literature and is not part of PoC 5. The mixture, seeds, update budget and perturbation scale are project choices. [Kumar et al., NeurIPS 2020](https://proceedings.neurips.cc/paper_files/paper/2020/hash/0d2b2061826a5df3221116a5085a6052-Abstract.html)
+- **Official technical documentation:** Farama Foundation's environment documentation was accessed and reviewed for the observation and action spaces, bundled heuristic and episode/reward behaviour. Its relevance was checked against the installed Gymnasium 1.4.0 implementation through the collector and five disjoint-seed rollouts. This is technical documentation. [Gymnasium Bipedal Walker](https://gymnasium.farama.org/environments/box2d/bipedal_walker/)
+- **Development evidence:** The verified 50,000-transition artifact contained nine complete clean heuristic rollouts scoring at least +200. None of the complete noisy or random rollouts reached +200. This documents mixed-quality data, with strong demonstrations concentrated in the clean subset. Three-cycle smoke tests checked execution and reproducibility. Final policy quality and budget adequacy remain open until longer approved pilots.
+
+
 ## Evidence map and outstanding work
 
 | Candidate report claim | Source and code | Evidence or limitation |
@@ -279,6 +289,6 @@ The shift can occur within an episode; no reset, extra transition or artificial 
 - Review Liu et al. and Gerogiannis et al. before citing their specific methods or findings.
 - Complete reading of the relevant PURE, HOLD, LCPO, and change-detection sections. Record the exact assumptions and clarify actual design influence separately from similarities identified later.
 - Obtain Page's original text and compare Padakandla's journal and manuscript versions before attributing detailed methods or results.
-- Review the selected SAC version and additional offline literature before Phases 4–5. PoC 4 implements online BipedalWalker SAC. Offline and hybrid methods are still pending.
+- Review offline-to-online implications and verify corresponding pretraining boundaries when implementing PoC 6. Test nominal performance and dataset coverage before approving final experiments.
 - Before reporting novelty, compare the actual mechanism against related methods and document what was adopted, what was independently developed, and what the evidence supports.
 - For Demo 2, practise explaining the Bellman target, why scheduled and returned steps differ, why online transitions are the ratio denominator, and why residual spikes and shorter runs do not independently prove adaptation. Record AI-assisted contributions and owner decisions for university disclosure.

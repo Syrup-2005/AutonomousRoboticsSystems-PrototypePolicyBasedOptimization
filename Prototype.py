@@ -22,6 +22,7 @@ from gymnasium.spaces import Discrete, Box
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from importlib.metadata import version
 from io import BytesIO, StringIO
 from pathlib import Path
 from statistics import mean, stdev
@@ -1288,7 +1289,7 @@ class WalkerSAC:
                 target_param.lerp_(param, self.tau)
 
 
-def walker_checkpoint(agent, settings, role, step, execution, checkpoints):
+def walker_checkpoint(agent, settings, role, step, execution, checkpoints, *, resume_phase="online_training"):
     checkpoint = {"role": role, "step": step, "returns": [], "lengths": [], "transitions": 0,
                   "status": "incomplete"}
     checkpoints.append(checkpoint)
@@ -1317,7 +1318,7 @@ def walker_checkpoint(agent, settings, role, step, execution, checkpoints):
         if env is not None:
             env.close()
         checkpoint["seconds"] = perf_counter() - started
-        execution.phase = "online_training"
+        execution.phase = resume_phase
 
 
 def walker_outcome(checkpoints, settings, complete):
@@ -1495,6 +1496,288 @@ def run_poc4_bipedalwalker(settings=None, *, change_aware=False, run_index=1, ex
 
 
 # Validate change-aware policy updates to reduce computation while boosting adaptation capabilities
+
+#------------------------------------------------------------------------------------
+# BipedalWalker offline data and SAC pretraining (shared by PoCs 5 and 6)
+
+WALKER_DATA_SCHEMA = "bipedalwalker-nominal-data-v1"
+WALKER_OFFLINE_SCHEMA = "bipedalwalker-offline-v1"
+WALKER_PRETRAIN_SCHEMA = "bipedalwalker-pretrain-v1"
+WALKER_DATA_POLICIES = ("heuristic", "perturbed_heuristic", "uniform_random")
+WALKER_QUALITY_SEEDS = (2901, 2902, 2903, 2904, 2905)
+
+
+def walker_dataset_path(project_dir, count=50000):
+    return project_dir / "datasets" / "bipedalwalker" / f"nominal-mixture-v1-{count}.npz"
+
+
+def check_walker_heuristic(execution):
+    # Use the installed Gymnasium controller directly. No training or copied
+    # controller implementation is needed to obtain the demonstrations.
+    from gymnasium.envs.box2d.bipedal_walker import BipedalWalkerHeuristics
+
+    env = make_walker(0.7)
+    outcomes = []
+    try:
+        for seed in WALKER_QUALITY_SEEDS:
+            controller = BipedalWalkerHeuristics()
+            state, _ = env.reset(seed=seed)
+            total, length = 0.0, 0
+            while True:
+                execution.check()
+                state, reward, terminated, truncated, _ = env.step(controller.step_heuristic(state))
+                total += float(reward)
+                length += 1
+                if terminated or truncated:
+                    break
+            outcome = {"seed": seed, "return": total, "length": length,
+                       "terminated": bool(terminated), "truncated": bool(truncated)}
+            outcomes.append(outcome)
+            print(f"Heuristic check seed {seed}: return={total:.2f}, length={length}, "
+                  f"terminated={terminated}, truncated={truncated}")
+    finally:
+        env.close()
+    if sum(row["return"] >= 100 for row in outcomes) < 2 or max(row["return"] for row in outcomes) < 200:
+        raise ValueError("Heuristic quality check failed: expected two returns >=100 and one >=200; "
+                         "the offline dataset was not collected")
+    return outcomes
+
+
+def walker_dataset_digest(manifest, arrays):
+    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256((canonical + fingerprint_arrays(arrays)).encode()).hexdigest()
+
+
+def collect_walker_dataset(path, count, timeout_seconds=None):
+    """Collect exact transition quotas in nominal physics and publish the verified file once."""
+    from gymnasium.envs.box2d.bipedal_walker import BipedalWalkerHeuristics
+
+    if count < 10 or count % 10:
+        raise ValueError("Dataset transition count must be a positive multiple of ten")
+    if path.exists():
+        raise FileExistsError(f"Dataset already exists: {path}")
+    execution = AttemptExecution(timeout_seconds)
+    execution.start_phase("walker_heuristic_check")
+    quality = check_walker_heuristic(execution)
+    execution.start_phase("walker_dataset_collection")
+    quotas = dict(zip(WALKER_DATA_POLICIES, (6 * count // 10, 3 * count // 10, count // 10)))
+    seeds = {"terrain_first": 3001, "perturbation": 4001, "uniform_random": 4002}
+    perturb = np.random.default_rng(seeds["perturbation"])
+    uniform = np.random.default_rng(seeds["uniform_random"])
+    arrays = {
+        "observations": np.empty((count, 24), dtype="<f4"),
+        "actions": np.empty((count, 4), dtype="<f4"),
+        "rewards": np.empty(count, dtype="<f8"),
+        "next_observations": np.empty((count, 24), dtype="<f4"),
+        "terminated": np.empty(count, dtype=np.bool_),
+        "truncated": np.empty(count, dtype=np.bool_),
+    }
+    rollouts = []
+    offset = 0
+    started = perf_counter()
+    env = make_walker(0.7)
+    try:
+        for policy, quota in quotas.items():
+            limit = offset + quota
+            while offset < limit:
+                execution.check()
+                terrain_seed = seeds["terrain_first"] + len(rollouts)
+                observation, _ = env.reset(seed=terrain_seed)
+                controller = BipedalWalkerHeuristics()
+                first, total = offset, 0.0
+                while offset < limit:
+                    execution.check()
+                    if policy == "uniform_random":
+                        command = uniform.uniform(-1, 1, 4)
+                    else:
+                        command = controller.step_heuristic(observation)
+                        if policy == "perturbed_heuristic":
+                            command = np.clip(command + perturb.normal(0, 0.05, 4), -1, 1)
+                    command = np.asarray(command, dtype=np.float32)
+                    next_observation, reward, terminated, truncated, _ = env.step(command)
+                    for key, value in zip(arrays, (
+                        observation, command, reward, next_observation, terminated, truncated
+                    )):
+                        arrays[key][offset] = value
+                    offset += 1
+                    total += float(reward)
+                    observation = next_observation
+                    if terminated or truncated:
+                        break
+                rollouts.append({"policy": policy, "seed": terrain_seed, "length": offset - first,
+                                 "return": total, "terminated": bool(terminated), "truncated": bool(truncated),
+                                 "quota_cutoff": not (terminated or truncated)})
+    finally:
+        env.close()
+
+    manifest = {
+        "schema": WALKER_DATA_SCHEMA, "environment_id": "BipedalWalker-v3", "hardcore": False,
+        "action_scale": 1.0, "perturbation_std": 0.05, "collector": "Gymnasium BipedalWalkerHeuristics",
+        "packages": {"gymnasium": gym.__version__, "numpy": np.__version__, "box2d-py": version("box2d-py")},
+        "seeds": seeds, "transition_count": count, "mixture": quotas, "rollouts": rollouts,
+        "heuristic_quality": quality, "collection_seconds": perf_counter() - started,
+    }
+    manifest["content_sha256"] = walker_dataset_digest(manifest, arrays)
+    payload = BytesIO()
+    np.savez_compressed(payload, metadata=json.dumps(manifest, allow_nan=False), **arrays)
+    encoded = payload.getvalue()
+    read_walker_dataset(encoded)
+    execution.finish()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    publish_result_file(path, encoded)
+    print(f"Saved {count:,} nominal transitions to {path}")
+    print(f"Transitions by policy: {quotas}; SHA-256: {hashlib.sha256(encoded).hexdigest()}")
+    return manifest
+
+
+def read_walker_dataset(encoded):
+    with np.load(BytesIO(encoded), allow_pickle=False) as source:
+        keys = ("observations", "actions", "rewards", "next_observations", "terminated", "truncated")
+        if set(source.files) != {"metadata", *keys}:
+            raise ValueError("Unexpected Walker dataset fields")
+        saved = json.loads(source["metadata"].item())
+        arrays = {key: source[key] for key in keys}
+
+    manifest = {key: value for key, value in saved.items() if key != "content_sha256"}
+    if (manifest["schema"] != WALKER_DATA_SCHEMA or manifest["environment_id"] != "BipedalWalker-v3"
+            or manifest["hardcore"] is not False or manifest["action_scale"] != 1.0
+            or manifest["collector"] != "Gymnasium BipedalWalkerHeuristics"
+            or manifest["seeds"] != {"terrain_first": 3001, "perturbation": 4001, "uniform_random": 4002}
+            or manifest["perturbation_std"] != 0.05 or not math.isfinite(manifest["collection_seconds"])
+            or manifest["collection_seconds"] < 0):
+        raise ValueError("Invalid Walker dataset protocol")
+    count = manifest["transition_count"]
+    if type(count) is not int or count < 10 or count % 10:
+        raise ValueError("Invalid Walker transition count")
+    shape_and_type = (((count, 24), "<f4"), ((count, 4), "<f4"), ((count,), "<f8"),
+                      ((count, 24), "<f4"), ((count,), "?"), ((count,), "?"))
+    for (key, values), (shape, dtype) in zip(arrays.items(), shape_and_type):
+        if values.shape != shape or values.dtype != np.dtype(dtype) or not np.isfinite(values).all():
+            raise ValueError(f"Invalid Walker dataset array: {key}")
+    if np.any(np.abs(arrays["actions"]) > 1) or saved["content_sha256"] != walker_dataset_digest(manifest, arrays):
+        raise ValueError("Walker action bounds or content checksum mismatch")
+
+    quotas = dict(zip(WALKER_DATA_POLICIES, (6 * count // 10, 3 * count // 10, count // 10)))
+    quality = manifest["heuristic_quality"]
+    if ([row["seed"] for row in quality] != list(WALKER_QUALITY_SEEDS)
+            or any(not math.isfinite(row["return"]) or row["length"] < 1
+                   or not (row["terminated"] or row["truncated"]) for row in quality)
+            or sum(row["return"] >= 100 for row in quality) < 2
+            or max(row["return"] for row in quality) < 200):
+        raise ValueError("Walker heuristic quality evidence mismatch")
+    counts = dict.fromkeys(WALKER_DATA_POLICIES, 0)
+    offset = 0
+    for index, row in enumerate(manifest["rollouts"]):
+        length = row["length"]
+        policy = row["policy"]
+        if (type(length) is not int or length <= 0 or offset + length > count or policy not in counts
+                or row["seed"] != manifest["seeds"]["terrain_first"] + index):
+            raise ValueError("Invalid Walker rollout boundary")
+        end = offset + length
+        terminated, truncated = arrays["terminated"][offset:end], arrays["truncated"][offset:end]
+        if (np.any(terminated[:-1] | truncated[:-1])
+                or row["terminated"] is not bool(terminated[-1]) or row["truncated"] is not bool(truncated[-1])
+                or row["quota_cutoff"] is not (not (terminated[-1] or truncated[-1]))
+                or (row["quota_cutoff"] and counts[policy] + length != quotas[policy])
+                or not np.array_equal(arrays["observations"][offset + 1:end],
+                                      arrays["next_observations"][offset:end - 1])
+                or not math.isclose(row["return"], float(arrays["rewards"][offset:end].sum()),
+                                    rel_tol=1e-10, abs_tol=1e-10)):
+            raise ValueError("Walker rollout return or end flags mismatch")
+        counts[policy] += length
+        offset = end
+    if count >= 50000 and not any(row["policy"] == "heuristic" and not row["quota_cutoff"]
+                                  and row["return"] >= 200 for row in manifest["rollouts"]):
+        raise ValueError("Collected full mixture contains no complete heuristic rollout reaching +200")
+    if offset != count or counts != quotas or counts != manifest["mixture"]:
+        raise ValueError("Walker transition mixture mismatch")
+    return saved, arrays
+
+
+def load_walker_offline_replay(path):
+    encoded = path.read_bytes()
+    manifest, arrays = read_walker_dataset(encoded)
+    replay = WalkerReplay(manifest["transition_count"])
+    replay.observation[:] = arrays["observations"]
+    replay.command[:] = arrays["actions"]
+    replay.reward[:, 0] = arrays["rewards"]
+    replay.next_observation[:] = arrays["next_observations"]
+    # Preserve both flags in the artifact; only real termination masks bootstrapping.
+    replay.terminal[:, 0] = arrays["terminated"]
+    replay.size = manifest["transition_count"]
+    return replay, walker_dataset_provenance(path, encoded, manifest)
+
+
+def walker_dataset_provenance(path, encoded, manifest):
+    return {"path": str(path.resolve()), "file_sha256": hashlib.sha256(encoded).hexdigest(),
+            **{key: manifest[key] for key in ("content_sha256", "transition_count", "mixture", "packages", "seeds")}}
+
+
+def pretrain_walker_sac(settings, replay, run_index, execution, evidence):
+    """Shared fixed-data pretraining; the loop has no environment object or live steps."""
+    if replay.size < settings["batch_size"]:
+        raise ValueError("Saved dataset is smaller than the SAC minibatch")
+    root_seed = 100 + run_index
+    seeds = {name: derive_seed(root_seed, WALKER_PRETRAIN_SCHEMA, name) % (2**63)
+             for name in ("replay", "sac_update")}
+    evidence.update(training_seed=root_seed, seeds=seeds, fingerprints={}, sac_cycles=0)
+    agent = WalkerSAC(settings, evidence["fingerprints"])
+    replay_rng = np.random.default_rng(seeds["replay"])
+    update_rng = torch.Generator(device=device).manual_seed(seeds["sac_update"])
+    execution.start_phase("offline_training")
+    execution.counters()
+    started = perf_counter()
+    try:
+        for _ in range(settings["offline_updates"]):
+            execution.check()
+            agent.update(replay.sample(settings["batch_size"], replay_rng), update_rng, execution)
+            evidence["sac_cycles"] += 1
+    finally:
+        evidence["training_seconds"] = (
+            perf_counter() - started if execution.training_timing_enabled and device.type == "cpu" else None
+        )
+    return agent
+
+
+def walker_pretraining_state(agent):
+    return {
+        "actor": agent.actor.state_dict(), "critics": agent.critics.state_dict(),
+        "targets": agent.targets.state_dict(), "log_alpha": agent.log_alpha.detach(),
+        "actor_optimizer": agent.actor_optimizer.state_dict(),
+        "critic_optimizer": agent.critic_optimizer.state_dict(),
+        "alpha_optimizer": agent.alpha_optimizer.state_dict(),
+    }
+
+
+def run_poc5_bipedalwalker(settings, *, run_index=1, execution=None, evidence=None, checkpoint_path=None):
+    execution = execution or AttemptExecution(
+        training_timing_mode="cpu_wall" if device.type == "cpu" else "cuda_unavailable"
+    )
+    evidence = {} if evidence is None else evidence
+    evidence["checkpoints"] = []
+    execution.start_phase("offline_dataset_load")
+    replay, evidence["dataset"] = load_walker_offline_replay(Path(settings["dataset_path"]))
+    agent = pretrain_walker_sac(settings, replay, run_index, execution, evidence)
+    execution.start_phase("pretraining_boundary")
+    state = walker_pretraining_state(agent)
+    evidence["pretraining"] = {
+        "schema": WALKER_PRETRAIN_SCHEMA, "cycles": evidence["sac_cycles"],
+        "alpha": float(agent.log_alpha.detach().exp().item()),
+        "model_sha256": {name: model_fingerprint(getattr(agent, name))
+                         for name in ("actor", "critics", "targets")},
+    }
+    if checkpoint_path is not None:
+        payload = BytesIO()
+        torch.save(state, payload)
+        encoded = payload.getvalue()
+        evidence["pretraining"].update(file=checkpoint_path.name, file_sha256=hashlib.sha256(encoded).hexdigest())
+        execution.check()
+        publish_result_file(checkpoint_path, encoded)
+    for role in ("nominal", "shifted"):
+        walker_checkpoint(agent, settings, role, 0, execution, evidence["checkpoints"],
+                          resume_phase="walker_evaluation")
+    return evidence
+
 
 REPETITION_NOTE = "Controlled training seeds with fixed initial model parameters."
 
@@ -2381,14 +2664,14 @@ def report_storage(project_dir, warning_mib, min_free_mib, *, show_details=False
 
 def parse_experiment_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Run the CartPole proof-of-concept experiments.",
+        description="Run the CartPole and BipedalWalker proof-of-concept experiments.",
         epilog=(
             'Verification example: python Prototype.py --verify-results '
             '"results/cartpole/poc1/20261204T100000000000Z-a1b2c3d4e5f6". '
             'Use the actual batch directory printed after your run.'
         ),
     )
-    parser.add_argument("--poc", type=int, choices=(*POC_SETTINGS, 4), help="Run just this PoC.")
+    parser.add_argument("--poc", type=int, choices=(*POC_SETTINGS, 4, 5), help="Run just this PoC.")
     parser.add_argument("--transition-protocol", action="store_true",
                         help="Use matched final interaction budgets (requires --poc 1).")
     parser.add_argument(
@@ -2415,7 +2698,26 @@ def parse_experiment_args(argv=None):
                          ("eval_interval", "eval-interval"), ("warmup", "warmup")):
         parser.add_argument(f"--walker-{option}", dest=f"walker_{name}", type=int,
                             help=f"Override the PoC 4 {option} planning setting.")
+    dataset_commands = parser.add_mutually_exclusive_group()
+    dataset_commands.add_argument("--collect-walker-dataset", nargs="?", type=int, const=50000,
+                                  metavar="COUNT", help="Collect and save nominal Walker experience once.")
+    dataset_commands.add_argument("--verify-walker-dataset", type=Path, metavar="FILE",
+                                  help="Read-only check of the saved Walker dataset.")
+    parser.add_argument("--walker-dataset", type=Path, help="Saved dataset for PoC 5 (default: 50,000 transitions).")
+    parser.add_argument("--offline-updates", type=int, help="PoC 5 SAC cycle budget (default: 10,000).")
     args = parser.parse_args(argv)
+    if (args.walker_dataset is not None or args.offline_updates is not None) and args.poc != 5:
+        parser.error("--walker-dataset and --offline-updates require --poc 5")
+    if args.offline_updates is not None and args.offline_updates < 1:
+        parser.error("--offline-updates must be positive")
+    if args.collect_walker_dataset is not None or args.verify_walker_dataset is not None:
+        if args.collect_walker_dataset is not None and (
+            args.collect_walker_dataset < 10 or args.collect_walker_dataset % 10
+        ):
+            parser.error("Dataset transition count must be a positive multiple of ten")
+        if (args.poc is not None or args.runs is not None or args.verify_results or args.storage_info
+                or args.training_timing is not None or (args.verify_walker_dataset and args.timeout is not None)):
+            parser.error("Dataset commands must be run separately from experiment and reporting commands")
     walker_overrides = {name: getattr(args, f"walker_{name}") for name in (
         "steps", "shift_step", "eval_interval", "warmup"
     ) if getattr(args, f"walker_{name}") is not None}
@@ -3005,26 +3307,144 @@ def validate_walker_pair(fixed, aware):
             raise ValueError("PoC 4 pair initialisation mismatch")
 
 
-def walker_summary_rows(records, requested_runs):
+WALKER_OFFLINE_METRICS = (
+    "nominal_mean", "final_shifted_mean", "training_seconds", "evaluation_seconds",
+    "training_transitions", "evaluation_transitions", "actor_steps", "critic_steps",
+    "temperature_steps", "sac_cycles",
+)
+
+
+def walker_offline_metrics(record):
+    data = record["walker"]
+    progress = record["attempt_execution"]["progress_by_phase"].get("offline_training", {})
+    updates = progress.get("optimizer_updates", {})
+    checkpoints = data.get("checkpoints", [])
+    returns = {c["role"]: mean(c["returns"]) for c in checkpoints if c["status"] == "completed"}
+    return {
+        "nominal_mean": returns.get("nominal"), "final_shifted_mean": returns.get("shifted"),
+        "training_seconds": data.get("training_seconds"),
+        "evaluation_seconds": sum(c.get("seconds", 0) for c in checkpoints),
+        "training_transitions": progress.get("environment_transitions", 0),
+        "evaluation_transitions": sum(c["transitions"] for c in checkpoints),
+        **{f"{key}_steps": updates.get(key, 0) for key in ("actor", "critic", "temperature")},
+        "sac_cycles": data.get("sac_cycles", 0),
+    }
+
+
+def validate_walker_offline_record(record, folder):
+    """Reconcile saved cycles, evaluation, time and the pretraining boundary."""
+    data, settings = record["walker"], record["configuration"]
+    attempt = record["attempt_execution"]
+    elapsed, deadline = attempt["elapsed_seconds"], attempt["timeout_seconds"]
+    completed = record["status"] == "completed"
+    if (record["schema"] != WALKER_OFFLINE_SCHEMA or record["poc"] != 5
+            or record["status"] not in ("completed", "timeout", "interrupted", "failed")
+            or record["approach"] != "offline" or not math.isfinite(elapsed) or elapsed < 0
+            or deadline != record["timeout_seconds"]
+            or (completed and deadline is not None and elapsed >= deadline)
+            or (record["status"] == "timeout" and (
+                deadline is None or elapsed < deadline or not attempt["timeout_phase"]
+            ))):
+        raise ValueError("Invalid PoC 5 protocol or deadline evidence")
+    metrics = walker_offline_metrics(record)
+    if metrics != record["metrics"] or metrics["training_transitions"] != 0:
+        raise ValueError("PoC 5 metrics disagree or training used live transitions")
+    kinds = ("actor_steps", "critic_steps", "temperature_steps")
+    cycles, budget = metrics["sac_cycles"], settings["offline_updates"]
+    if not 0 <= cycles <= budget or any(not cycles <= metrics[key] <= min(cycles + 1, budget) for key in kinds):
+        raise ValueError("PoC 5 optimiser counters disagree with completed cycles")
+    checkpoints = data.get("checkpoints", [])
+    roles = [c["role"] for c in checkpoints]
+    if roles != ["nominal", "shifted"][:len(roles)] or settings["eval_seeds"] != WALKER_DEFAULTS["eval_seeds"]:
+        raise ValueError("Unexpected PoC 5 evaluation settings")
+    for checkpoint in checkpoints:
+        lengths, returns = checkpoint["lengths"], checkpoint["returns"]
+        count = len(settings["eval_seeds"])
+        done = checkpoint["status"] == "completed"
+        if (checkpoint["step"] != 0 or checkpoint["status"] not in ("completed", "incomplete")
+                or len(lengths) != len(returns) or len(lengths) > count
+                or any(type(n) is not int or n <= 0 for n in lengths)
+                or not all(math.isfinite(r) for r in returns)
+                or sum(lengths) > checkpoint["transitions"]
+                or (done and (len(lengths) != count or sum(lengths) != checkpoint["transitions"]))
+                or not math.isfinite(checkpoint["seconds"]) or checkpoint["seconds"] < 0):
+            raise ValueError("Invalid PoC 5 evaluation evidence")
+    training = metrics["training_seconds"]
+    # Timeout durations stop at detection; a segment can still include cleanup
+    # after that timestamp. The nesting bound applies to completed attempts.
+    if ((training is not None and (not math.isfinite(training) or training < 0))
+            or (completed and (training or 0) + metrics["evaluation_seconds"] > elapsed + 1e-9)):
+        raise ValueError("Invalid PoC 5 training or evaluation duration")
+    if not completed:
+        return
+    if (cycles != budget or any(metrics[key] != budget for key in kinds)
+            or roles != ["nominal", "shifted"] or any(c["status"] != "completed" for c in checkpoints)
+            or (training is not None) != (record["training_timing_mode"] == "cpu_wall")):
+        raise ValueError("PoC 5 completed record is missing budget, timing or evaluation evidence")
+    root = 100 + record["run_index"]
+    if data["training_seed"] != root or data["seeds"] != {
+        name: derive_seed(root, WALKER_PRETRAIN_SCHEMA, name) % (2**63)
+        for name in ("replay", "sac_update")
+    }:
+        raise ValueError("PoC 5 pretraining seed mismatch")
+    for name, seed, fresh in (("actor", 44, True), ("critics", 45, True), ("targets", 45, None)):
+        fingerprint = data["fingerprints"][name]
+        if (fingerprint["status"] != "PASSED" or fingerprint["initialisation_seed"] != seed
+                or fingerprint["initial_sha256"] != fingerprint["reference_sha256"]
+                or fingerprint["optimizer_fresh"] is not fresh):
+            raise ValueError(f"Invalid PoC 5 initialisation evidence: {name}")
+    boundary = data["pretraining"]
+    filename = f"pretraining_{record['run_index']:03d}.pt"
+    if (boundary["file"] != filename or boundary["schema"] != WALKER_PRETRAIN_SCHEMA
+            or boundary["cycles"] != cycles or not math.isfinite(boundary["alpha"]) or boundary["alpha"] <= 0):
+        raise ValueError("Invalid PoC 5 pretraining boundary")
+    encoded = (folder / filename).read_bytes()
+    if hashlib.sha256(encoded).hexdigest() != boundary["file_sha256"]:
+        raise ValueError("PoC 5 pretraining checkpoint checksum mismatch")
+    # Only load tensor/state data. The boundary contains model weights and Adam
+    # moments so a future hybrid phase can continue from the same trained state.
+    try:
+        state = torch.load(BytesIO(encoded), map_location="cpu", weights_only=True)
+    except (RuntimeError, ValueError, EOFError) as error:
+        raise ValueError("Unreadable PoC 5 pretraining checkpoint") from error
+    for name in ("actor", "critics", "targets"):
+        weights = state[name]
+        if fingerprint_arrays({key: tensor.numpy() for key, tensor in weights.items()}) != boundary["model_sha256"][name]:
+            raise ValueError(f"PoC 5 pretraining weights mismatch: {name}")
+    if not math.isclose(state["log_alpha"].exp().item(), boundary["alpha"], rel_tol=1e-6):
+        raise ValueError("PoC 5 entropy temperature mismatch")
+    for name in ("actor_optimizer", "critic_optimizer", "alpha_optimizer"):
+        opt = state[name]
+        parameter_ids = {i for group in opt["param_groups"] for i in group["params"]}
+        if not parameter_ids or set(opt["state"]) != parameter_ids or any(
+            float(values["step"]) != cycles for values in opt["state"].values()
+        ):
+            raise ValueError(f"PoC 5 pretraining optimiser step mismatch: {name}")
+
+
+def walker_summary_rows(records, requested_runs, poc=4):
     pairs = {}
     for record in records:
         if record["status"] == "completed" and record["export_status"] == "saved":
             pairs.setdefault(record["run_index"], set()).add(record["approach"])
     complete_pairs = sum(arms == set(WALKER_APPROACHES) for arms in pairs.values())
     rows = []
-    for approach in WALKER_APPROACHES:
+    for approach in (WALKER_APPROACHES if poc == 4 else ("offline",)):
         attempts = [r for r in records if r["approach"] == approach]
         completed = [r for r in attempts if r["status"] == "completed" and r["export_status"] == "saved"]
-        row = {"schema": WALKER_SCHEMA, "poc": 4, "approach": approach, "requested_runs": requested_runs,
+        row = {"schema": WALKER_SCHEMA if poc == 4 else WALKER_OFFLINE_SCHEMA,
+               "poc": poc, "approach": approach, "requested_runs": requested_runs,
                "attempts": len(attempts), "saved": sum(r["export_status"] == "saved" for r in attempts),
-               "completed": len(completed), "completion_rate": len(completed) / requested_runs,
-               "complete_pairs": complete_pairs, "incomplete_pairs": requested_runs - complete_pairs}
+               "completed": len(completed), "completion_rate": len(completed) / requested_runs}
+        if poc == 4:
+            row.update(complete_pairs=complete_pairs, incomplete_pairs=requested_runs - complete_pairs)
         for outcome in ("failed", "timeout", "interrupted"):
             row[outcome] = sum(r["status"] == outcome for r in attempts)
-        row["meaningful_nominal"] = sum(r["recovery"]["meaningful_nominal"] is True for r in completed)
-        for outcome in ("recovered", "not_recovered_within_budget", "not_observably_degraded"):
-            row[outcome] = sum(r["recovery"]["status"] == outcome for r in completed)
-        for key in WALKER_METRICS:
+        if poc == 4:
+            row["meaningful_nominal"] = sum(r["recovery"]["meaningful_nominal"] is True for r in completed)
+            for outcome in ("recovered", "not_recovered_within_budget", "not_observably_degraded"):
+                row[outcome] = sum(r["recovery"]["status"] == outcome for r in completed)
+        for key in (WALKER_METRICS if poc == 4 else WALKER_OFFLINE_METRICS):
             values = [r["metrics"][key] for r in completed if r["metrics"][key] is not None]
             row[f"{key}_mean"] = mean(values) if values else None
             row[f"{key}_std"] = stdev(values) if len(values) > 1 else None
@@ -3035,47 +3455,63 @@ def walker_summary_rows(records, requested_runs):
 def verify_walker_batch(folder, rows):
     metadata = json.loads((folder / "batch.json").read_text(encoding="utf-8"))
     settings = metadata["configuration"]
-    if (metadata["schema"] != WALKER_SCHEMA or metadata["protocol_version"] != WALKER_SCHEMA
+    poc = metadata["poc"]
+    schema = {4: WALKER_SCHEMA, 5: WALKER_OFFLINE_SCHEMA}[poc]
+    if (metadata["schema"] != schema or metadata["protocol_version"] != schema
             or metadata["environment_id"] != "BipedalWalker-v3" or metadata["hardcore"] is not False):
-        raise ValueError("Invalid PoC 4 batch protocol")
+        raise ValueError(f"Invalid PoC {poc} batch protocol")
     records = []
     pairs = {}
+    provenance = None
     for path in sorted(folder.glob("run_*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         if (record["batch_id"] != metadata["batch_id"] or record["export_status"] != "saved"
-                or record["protocol_version"] != WALKER_SCHEMA
+                or record["protocol_version"] != schema
                 or record["configuration"] != settings or not 1 <= record["run_index"] <= metadata["requested_runs"]):
-            raise ValueError("PoC 4 record is outside the batch")
-        validate_walker_record(record)
+            raise ValueError(f"PoC {poc} record is outside the batch")
+        if poc == 4:
+            validate_walker_record(record)
+        else:
+            validate_walker_offline_record(record, folder)
+            if record["status"] == "completed":
+                if provenance is None:
+                    dataset_path = Path(settings["dataset_path"])
+                    encoded = dataset_path.read_bytes()
+                    dataset_manifest, _ = read_walker_dataset(encoded)
+                    provenance = walker_dataset_provenance(dataset_path, encoded, dataset_manifest)
+                if record["walker"]["dataset"] != provenance:
+                    raise ValueError("PoC 5 dataset provenance mismatch")
         arms = pairs.setdefault(record["run_index"], {})
         if record["approach"] in arms:
-            raise ValueError("Duplicate PoC 4 run")
+            raise ValueError(f"Duplicate PoC {poc} run")
         arms[record["approach"]] = record
         records.append(record)
     for arms in pairs.values():
         if all(name in arms and arms[name]["status"] == "completed" for name in WALKER_APPROACHES):
             validate_walker_pair(*(arms[name] for name in WALKER_APPROACHES))
-    rebuilt = walker_summary_rows(records, metadata["requested_runs"])
+    rebuilt = walker_summary_rows(records, metadata["requested_runs"], poc)
     if len(rows) != len(rebuilt):
-        raise ValueError("PoC 4 CSV approach count mismatch")
+        raise ValueError(f"PoC {poc} CSV approach count mismatch")
     for actual, expected in zip(rows, rebuilt):
         # A previous export failure can leave attempted counts above recoverable
         # JSON evidence. Completed-run statistics still use only saved records.
         unsaved = int(actual["attempts"]) - expected["saved"]
         if not 0 <= unsaved <= metadata["requested_runs"] - expected["saved"]:
-            raise ValueError("PoC 4 CSV unsaved count mismatch")
+            raise ValueError(f"PoC {poc} CSV unsaved count mismatch")
         for key, value in expected.items():
             if actual[key] == ("" if value is None else str(value)):
                 continue
             if key in ("attempts", "failed", "timeout", "interrupted") and value <= int(actual[key]) <= value + unsaved:
                 continue
-            raise ValueError(f"PoC 4 CSV disagrees with saved runs: {key}")
-    print(f"{folder}: PASSED (PoC 4 saved evidence and aggregates)")
+            raise ValueError(f"PoC {poc} CSV disagrees with saved runs: {key}")
+    print(f"{folder}: PASSED (PoC {poc} saved evidence and aggregates)")
 
 
-def run_walker_batch(project_dir, metadata, settings):
-    validate_walker_settings(settings)
-    folder = project_dir / "results" / "bipedalwalker" / "poc4" / metadata["batch_id"]
+def run_walker_batch(project_dir, metadata, settings, *, poc=4):
+    schema = WALKER_SCHEMA if poc == 4 else WALKER_OFFLINE_SCHEMA
+    if poc == 4:
+        validate_walker_settings(settings)
+    folder = project_dir / "results" / "bipedalwalker" / f"poc{poc}" / metadata["batch_id"]
     batch_started = perf_counter()
     records = []
     code = 0
@@ -3083,24 +3519,33 @@ def run_walker_batch(project_dir, metadata, settings):
     try:
         folder.mkdir(parents=True, exist_ok=False)
     except OSError as error:
-        print(f"PoC 4 batch could not start: {error}", file=sys.stderr)
+        print(f"PoC {poc} batch could not start: {error}", file=sys.stderr)
         return 1
 
     for index in range(1, metadata["requested_runs"] + 1):
-        for approach in WALKER_APPROACHES:
+        for approach in (WALKER_APPROACHES if poc == 4 else ("offline",)):
             execution = AttemptExecution(metadata["timeout_seconds"],
                                          training_timing_mode=metadata["training_timing_mode"])
-            record = {**metadata, "schema": WALKER_SCHEMA, "poc": 4, "run_index": index, "approach": approach,
+            record = {**metadata, "schema": schema, "poc": poc, "run_index": index, "approach": approach,
                       "configuration": settings, "walker": {}, "status": "failed",
                       "started_at_utc": datetime.now(timezone.utc).isoformat()}
             try:
-                run_poc4_bipedalwalker(settings, change_aware=approach == "change_aware",
-                                       run_index=index, execution=execution, evidence=record["walker"])
+                if poc == 4:
+                    run_poc4_bipedalwalker(settings, change_aware=approach == "change_aware",
+                                           run_index=index, execution=execution, evidence=record["walker"])
+                else:
+                    run_poc5_bipedalwalker(settings, run_index=index, execution=execution,
+                                           evidence=record["walker"],
+                                           checkpoint_path=folder / f"pretraining_{index:03d}.pt")
                 record["status"] = "completed"
                 record["attempt_execution"] = execution.observation()
-                record["recovery"] = walker_outcome(record["walker"]["checkpoints"], settings, True)
-                record["metrics"] = walker_metrics(record)
-                validate_walker_record(record)
+                if poc == 4:
+                    record["recovery"] = walker_outcome(record["walker"]["checkpoints"], settings, True)
+                    record["metrics"] = walker_metrics(record)
+                    validate_walker_record(record)
+                else:
+                    record["metrics"] = walker_offline_metrics(record)
+                    validate_walker_offline_record(record, folder)
                 json.dumps(record, allow_nan=False)
                 if approach == "change_aware" and records[-1]["status"] == "completed":
                     validate_walker_pair(records[-1], record)
@@ -3115,9 +3560,12 @@ def run_walker_batch(project_dir, metadata, settings):
 
             record["attempt_execution"] = execution.observation()
             record["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
-            record["recovery"] = walker_outcome(record["walker"].get("checkpoints", []), settings,
-                                               record["status"] == "completed")
-            record["metrics"] = walker_metrics(record)
+            if poc == 4:
+                record["recovery"] = walker_outcome(record["walker"].get("checkpoints", []), settings,
+                                                    record["status"] == "completed")
+                record["metrics"] = walker_metrics(record)
+            else:
+                record["metrics"] = walker_offline_metrics(record)
             record["export_status"] = "saved"
             try:
                 # Preserve diagnostic evidence as strings if an invalid numeric value occurred.
@@ -3129,12 +3577,13 @@ def run_walker_batch(project_dir, metadata, settings):
                 interrupted = True
             except (OSError, ValueError, TypeError) as error:
                 record["export_status"] = "failed"
-                print(f"PoC 4 export failed: {error}", file=sys.stderr)
+                print(f"PoC {poc} export failed: {error}", file=sys.stderr)
             records.append(record)
             data = record["metrics"]
-            print(f"PoC 4 run {index} {approach}: {record['status']} | "
-                  f"nominal={data['nominal_mean']} final shifted={data['final_shifted_mean']} | "
-                  f"steps/s={data['transitions_per_second']} | {record['recovery']['status']}")
+            details = (f"steps/s={data['transitions_per_second']} | {record['recovery']['status']}"
+                       if poc == 4 else f"cycles={data['sac_cycles']} | training seconds={data['training_seconds']}")
+            print(f"PoC {poc} run {index} {approach}: {record['status']} | "
+                  f"nominal={data['nominal_mean']} final shifted={data['final_shifted_mean']} | {details}")
             if record.get("error"):
                 print(record["error"], file=sys.stderr)
             if record["status"] != "completed" or record["export_status"] != "saved":
@@ -3145,10 +3594,10 @@ def run_walker_batch(project_dir, metadata, settings):
             break
 
     try:
-        manifest = {**metadata, "schema": WALKER_SCHEMA, "poc": 4, "configuration": settings,
+        manifest = {**metadata, "schema": schema, "poc": poc, "configuration": settings,
                     "batch_wall_seconds": perf_counter() - batch_started}
         publish_result_file(folder / "batch.json", json.dumps(manifest, indent=2) + "\n")
-        rows = walker_summary_rows(records, metadata["requested_runs"])
+        rows = walker_summary_rows(records, metadata["requested_runs"], poc)
         output = StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -3157,7 +3606,7 @@ def run_walker_batch(project_dir, metadata, settings):
     except KeyboardInterrupt:
         interrupted = True
     except OSError as error:
-        print(f"PoC 4 summary export failed: {error}", file=sys.stderr)
+        print(f"PoC {poc} summary export failed: {error}", file=sys.stderr)
         code = 1
     print(f"Results: {folder}")
     return 130 if interrupted else code
@@ -3189,7 +3638,7 @@ def verify_saved_results(batch_dirs):
                 rows = list(csv.DictReader(source))
             if not rows:
                 raise ValueError("CSV has no summary rows")
-            if rows[0].get("schema") == WALKER_SCHEMA:
+            if rows[0].get("schema") in (WALKER_SCHEMA, WALKER_OFFLINE_SCHEMA):
                 verify_walker_batch(folder, rows)
                 continue
             protocol = rows[0].get("protocol_version")
@@ -3544,6 +3993,22 @@ def main(argv=None):
     # publication and failure reporting path.
     report_storage(project_dir, args.storage_warning_mib, args.min_free_mib)
 
+    if args.collect_walker_dataset is not None or args.verify_walker_dataset is not None:
+        path = args.verify_walker_dataset or walker_dataset_path(project_dir, args.collect_walker_dataset)
+        try:
+            if args.verify_walker_dataset is None:
+                collect_walker_dataset(path, args.collect_walker_dataset, args.timeout)
+            encoded = path.read_bytes()
+            manifest, _ = read_walker_dataset(encoded)
+            print(f"{path}: VERIFIED | transitions={manifest['mixture']} | "
+                  f"file SHA-256={hashlib.sha256(encoded).hexdigest()}")
+            return 0
+        except KeyboardInterrupt:
+            return 130
+        except (OSError, ValueError, ImportError, AttemptTimeout, BadZipFile, EOFError, KeyError, TypeError) as error:
+            print(f"Walker dataset operation unsuccessful: {error}", file=sys.stderr)
+            return 1
+
     # Selection of PoCs to test and experiment with
     RUN_POC1 = True
     RUN_POC2 = True
@@ -3589,13 +4054,21 @@ def main(argv=None):
         "execution_environment": execution_environment(),
         "git": git,
     }
-    if args.poc == 4:
+    if args.poc in (4, 5):
         walker_metadata = {
             key: value for key, value in metadata.items()
             if key not in ("measurement_schema_version", "timing_schema_version", "repetition_note")
         }
-        walker_metadata.update(protocol_version=WALKER_SCHEMA, environment_id="BipedalWalker-v3", hardcore=False)
-        return run_walker_batch(project_dir, walker_metadata, args.walker_settings)
+        schema = WALKER_SCHEMA if args.poc == 4 else WALKER_OFFLINE_SCHEMA
+        walker_metadata.update(protocol_version=schema, environment_id="BipedalWalker-v3", hardcore=False)
+        settings = args.walker_settings
+        if args.poc == 5:
+            settings = {key: WALKER_DEFAULTS[key] for key in (
+                "width", "batch_size", "lr", "gamma", "tau", "action_scale", "eval_seeds"
+            )}
+            settings.update(offline_updates=args.offline_updates or 10000,
+                            dataset_path=str((args.walker_dataset or walker_dataset_path(project_dir)).resolve()))
+        return run_walker_batch(project_dir, walker_metadata, settings, poc=args.poc)
 
     print(REPETITION_NOTE)
     if args.timeout is not None:
