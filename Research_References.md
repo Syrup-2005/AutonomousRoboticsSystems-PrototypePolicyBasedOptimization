@@ -1,6 +1,6 @@
 # Research References and Methodology Learning Register
 
-This living register connects the academic literature, the CartPole methods implemented through Phase 3, and the evidence needed for the final report and Demo 2. BipedalWalker/SAC remains proposed work.
+This living register connects the academic literature, the CartPole methods implemented through Phase 3, and the evidence needed for the final report and Demo 2. PoC 4 adds online BipedalWalker SAC. Offline and hybrid BipedalWalker methods remain proposed.
 
 ## Reading and attribution conventions
 
@@ -132,7 +132,16 @@ Tuomas Haarnoja, Aurick Zhou, Pieter Abbeel, and Sergey Levine (2018), *Proceedi
 - **Bibliographic status:** Confirmed peer-reviewed ICML publication.
 - **Original-paper access:** Original proceedings paper accessed.
 - **Scope reviewed:** Abstract and opening introduction. Detailed losses, quantitative claims, and differences among SAC versions remain pending.
-- **Implementation relevance status:** Future-phase preparation. SAC balances return and policy entropy using an off-policy stochastic actor–critic. It was evaluated on continuous-control tasks. The current CartPole prototype has no SAC actor or temperature update. Select and document the relevant variant before BipedalWalker implementation.
+- **Implementation relevance status:** Foundational context for online PoC 4. SAC balances return and policy entropy using an off-policy stochastic actor–critic. It was evaluated on continuous-control tasks. CartPole remains DQN. PoC 4 implements the later SAC variant documented in SAC-EXT.
+
+### SAC-EXT — Soft Actor-Critic Algorithms and Applications
+
+Tuomas Haarnoja, Aurick Zhou, Kristian Hartikainen, George Tucker, Sehoon Ha, Jie Tan, Vikash Kumar, Henry Zhu, Abhishek Gupta, Pieter Abbeel, and Sergey Levine (2018 preprint, revised 2019). [arXiv record](https://arxiv.org/abs/1812.05905) · [Original manuscript](https://arxiv.org/pdf/1812.05905)
+
+- **Bibliographic status:** Original arXiv preprint metadata verified. No peer-reviewed venue is assumed for this version. The separate SAC entry above is the peer-reviewed ICML paper.
+- **Original-paper access:** Original manuscript accessed.
+- **Scope reviewed:** Sections 4–5 excerpts on the soft critic target, reparameterised actor objective and automatic entropy adjustment. Full experimental claims and benchmarks are outside this review.
+- **Implementation relevance status:** Compared with `WalkerActor` and `WalkerSAC.update`. PoC 4 uses the later method's entropy-adjusted target, sampled actor objective and learned temperature, with a joint optimiser for two critics. The predictor, gate, command scaling, seeds and transition-budget choices are project adaptations. They do not inherit the paper's empirical results.
 
 ### OFFLINE — Conservative Q-Learning for Offline Reinforcement Learning
 
@@ -248,6 +257,15 @@ The shift can occur within an episode; no reset, extra transition or artificial 
 
 **Reduced verification pilot.** Both arms completed exactly 1,100 live transitions with 550 nominal and 550 shifted transitions. The nominal/immediate-shifted means were 61.8/57.4 (fixed) and 43.8/50.5 (change-aware). Both immediate shifted means met their arm's 90% threshold. Later shifted means at 650, 850 and 1,100 were 36.2/103.2/397.1 and 16.7/65.4/122.6, respectively. The immediate classification is separate from sustained later performance. This test validates the measurement flow, not comparative research performance.
 
+### 12. PoC 4 continuous control, nominal calibration, and recovery
+
+- **Conceptual:** The SAC actor samples bounded motor commands, and two critics estimate their value. Entropy keeps exploration active while the learned temperature regulates its weight. The predictor monitors how much the next observation differs from its forecast. Change-aware scheduling selects whole SAC cycles, so an actor update is never deliberately scheduled without its critic and temperature updates.
+- **Mathematical:** The target is reward plus discounted `min(Q1_target,Q2_target) - alpha × log π(next_action|next_state)` on non-terminated transitions. The actor minimises `alpha × log π(action|state) - min(Q1,Q2)`. The code uses a learned log temperature with target entropy −4, one unit per action dimension. A normalised predictor score is the mean across 24 coordinates of squared delta residual divided by squared nominal scale. The scale is held-out nominal residual RMS with a 0.01 floor; the threshold is the 95th percentile of held-out scores. Recovery requires two later qualifying shifted checkpoints after immediate degradation. At nominal mean −80, the threshold `B - max(10, 0.1 × abs(B))` is −90. A mean of −89 in the immediate shifted probe meets it before any adaptation.
+- **Implementation:** `WalkerCommandScale` applies 70% scaling after the shared shift. `WalkerReplay` stores the original command, and separates genuine termination from time-limit truncation for bootstrapping. Both arms run the same seeded random warmup; matching warmup fingerprints check that their nominal interaction histories agree. In the change-aware arm, the first three quarters fit the predictor and the remaining quarter scores a held-out sequence with the predictor held fixed. Evaluation starts after calibration and never contributes samples. Subsequent predictor learning does not change the scales or threshold. The runner times CPU training and predictor inference/training calls, and it maintains distinct evaluation counts and clocks. Evaluation uses the deterministic squashed mean in fresh environments and equal reset seeds. `verify_walker_batch` checks saved pair identity, counts, calibration and aggregates.
+- **Interpretation:** Commands reach Box2D with different magnitude after the shift. This can also change its action-related reward penalty, so the result combines changed actuation with a possible direct reward effect. The score is a change indicator and can also rise after exploration changes the visited states. The provisional nominal mean of +200 is a project screening criterion, not a guarantee of task solution. Recovery results from policies below it are descriptive and may reflect recovery to a weak baseline. See **SAC-EXT** for the learning objective and [Gymnasium's Walker source](https://github.com/Farama-Foundation/Gymnasium/blob/main/gymnasium/envs/box2d/bipedal_walker.py) for the simulator interface.
+
+**PoC 4 reduced pilot.** One matched CPU pair used 1,600 transitions per arm, a boundary at 900, 400 random warmup transitions, and one PyTorch intra-op thread. Fixed-frequency returned 1,200 SAC cycles, and change-aware returned 331 cycles plus 1,500 predictor steps. Training throughput was 62.0 and 147.2 transitions/s. Predictor inference and training calls used 2.68 s of the change-aware arm's 10.87 s training segment. Nominal, immediate shifted, and final shifted means were −19.35/−14.14/−19.24 and −111.79/−112.19/−111.95, respectively. Neither nominal mean met the provisional +200 screen. The lower update count and shorter run cannot establish an efficiency gain at comparable policy quality. A longer nominal-learning and throughput pilot is needed before approving the planning budget.
+
 ## Evidence map and outstanding work
 
 | Candidate report claim | Source and code | Evidence or limitation |
@@ -261,6 +279,6 @@ The shift can occur within an episode; no reset, extra transition or artificial 
 - Review Liu et al. and Gerogiannis et al. before citing their specific methods or findings.
 - Complete reading of the relevant PURE, HOLD, LCPO, and change-detection sections. Record the exact assumptions and clarify actual design influence separately from similarities identified later.
 - Obtain Page's original text and compare Padakandla's journal and manuscript versions before attributing detailed methods or results.
-- Review the selected SAC version and additional offline literature before Phases 4–5. No BipedalWalker or offline SAC method is currently implemented.
+- Review the selected SAC version and additional offline literature before Phases 4–5. PoC 4 implements online BipedalWalker SAC. Offline and hybrid methods are still pending.
 - Before reporting novelty, compare the actual mechanism against related methods and document what was adopted, what was independently developed, and what the evidence supports.
 - For Demo 2, practise explaining the Bellman target, why scheduled and returned steps differ, why online transitions are the ratio denominator, and why residual spikes and shorter runs do not independently prove adaptation. Record AI-assisted contributions and owner decisions for university disclosure.

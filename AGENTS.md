@@ -177,6 +177,15 @@ These requirements apply throughout all remaining development phases and must be
 - GitHub integration is a personal development choice and an optional feature of the workflow. The academic project has no GitHub requirement. Keep Git optional at runtime and allow experiments, summaries and exports to work without Git installed, a Git repository, or GitHub access. Record local Git provenance when available. Do not assume shared conversation history or access to unsaved local edits.
 - After each development phase is verified, report the results and request explicit approval for that phase's GitHub recovery checkpoint. Once approved, commit the verified changes and push the checkpoint to the agreed GitHub branch. Phase approval alone does not authorize the commit or push. The checkpoint is an optional personal development workflow, and local research execution remains independent of Git and GitHub.
 
+## Full-system testing and debugging
+
+- During Phases 4–6, perform targeted smoke tests, short pilots and essential correctness checks needed to verify each implementation before progressing.
+- Once all six PoCs are implemented, conduct a dedicated full-system testing and debugging phase covering integration, regressions, reproducibility, measurement integrity and software reliability across the entire prototype.
+- Prepare a consolidated testing checklist with each objective, reproducible execution command, expected behaviour, observed behaviour and pass/fail status. Include commands the project owner can independently run and verify, and leave unexecuted checks clearly marked.
+- Resolve and retest identified defects before final research experiments. Keep development and testing artifacts separate from final research evidence.
+- Begin full research experiments only after full-system testing is complete and the project owner has explicitly approved the final experimental configurations.
+- Continue the existing recovery checkpoint workflow and obtain explicit approval before committing, tagging or pushing.
+
 ## Commit documentation and versioning
 
 - Treat each verified development checkpoint as a documented development patch.
