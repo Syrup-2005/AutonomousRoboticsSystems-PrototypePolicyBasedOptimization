@@ -1,0 +1,233 @@
+{
+  "batch_id": "20261205T014521066956Z-bbf41b3a31a6",
+  "training_timing_mode": "cpu_wall",
+  "batch_started_at_utc": "2026-12-05T01:45:21.066956+00:00",
+  "requested_runs": 1,
+  "timeout_seconds": null,
+  "protocol_version": "bipedalwalker-offline-v1",
+  "execution_environment": {
+    "software_versions": {
+      "python": "3.15.0",
+      "pytorch": "2.15.0+cpu",
+      "gymnasium": "1.4.0",
+      "numpy": "2.5.4"
+    },
+    "device": "cpu",
+    "device_name": null,
+    "cuda": null,
+    "cudnn": null,
+    "deterministic_algorithms": false,
+    "deterministic_warn_only": false,
+    "cudnn_deterministic": false,
+    "cudnn_benchmark": false,
+    "torch_threads": 1,
+    "torch_interop_threads": 8,
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "CUBLAS_WORKSPACE_CONFIG": null
+    }
+  },
+  "git": {
+    "commit": "bc8ef6f60f455f58299898b638ffa4fb3007994a",
+    "working_tree_status": "?? .vscode/"
+  },
+  "environment_id": "BipedalWalker-v3",
+  "hardcore": false,
+  "schema": "bipedalwalker-offline-v1",
+  "poc": 5,
+  "run_index": 1,
+  "approach": "offline",
+  "configuration": {
+    "width": 256,
+    "batch_size": 256,
+    "lr": 0.0003,
+    "gamma": 0.99,
+    "tau": 0.005,
+    "action_scale": 0.7,
+    "eval_seeds": [
+      2001,
+      2002,
+      2003,
+      2004,
+      2005,
+      2006,
+      2007,
+      2008,
+      2009,
+      2010
+    ],
+    "offline_updates": 3,
+    "dataset_path": "<PROJECT_ROOT>\\datasets\\bipedalwalker\\nominal-mixture-v1-50000.npz"
+  },
+  "walker": {
+    "checkpoints": [
+      {
+        "role": "nominal",
+        "step": 0,
+        "returns": [
+          -111.25726522714831,
+          -111.57688072987366,
+          -111.35930813296,
+          -7.339907110959757,
+          -111.2122771149152,
+          -111.40972515149042,
+          -111.39859569910914,
+          -111.21676226786803,
+          -7.339007820351981,
+          -111.57127127441345
+        ],
+        "lengths": [
+          178,
+          179,
+          187,
+          1600,
+          178,
+          179,
+          186,
+          183,
+          1600,
+          178
+        ],
+        "transitions": 4648,
+        "status": "completed",
+        "seconds": 2.046786399994744
+      },
+      {
+        "role": "shifted",
+        "step": 0,
+        "returns": [
+          -5.367696653644089,
+          -5.328109929716447,
+          -5.197086611442501,
+          -5.344225779786939,
+          -5.298667535098502,
+          -5.342628074373351,
+          -5.4104050056193955,
+          -5.371710405510385,
+          -5.374377878557425,
+          -5.330585730582243
+        ],
+        "lengths": [
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600
+        ],
+        "transitions": 16000,
+        "status": "completed",
+        "seconds": 6.739084100001492
+      }
+    ],
+    "dataset": {
+      "path": "<PROJECT_ROOT>\\datasets\\bipedalwalker\\nominal-mixture-v1-50000.npz",
+      "file_sha256": "1917097434064ab90bae20a0424763b880b1e9c5881d834ab05d7e92c06a16c8",
+      "content_sha256": "4dc173f06121d7619c713533126323dfc90db209a29588ea23c24e536c6e823e",
+      "transition_count": 50000,
+      "mixture": {
+        "heuristic": 30000,
+        "perturbed_heuristic": 15000,
+        "uniform_random": 5000
+      },
+      "packages": {
+        "gymnasium": "1.4.0",
+        "numpy": "2.5.4",
+        "box2d-py": "2.3.8"
+      },
+      "seeds": {
+        "terrain_first": 3001,
+        "perturbation": 4001,
+        "uniform_random": 4002
+      }
+    },
+    "training_seed": 101,
+    "seeds": {
+      "replay": 4597108712436836171,
+      "sac_update": 4808097333768059409
+    },
+    "fingerprints": {
+      "actor": {
+        "initialisation_seed": 44,
+        "reference_sha256": "6b72b6cb792918670966c0e32a4199c6899c7aa5d99321f0e90a01b3cf14ebd9",
+        "initial_sha256": "6b72b6cb792918670966c0e32a4199c6899c7aa5d99321f0e90a01b3cf14ebd9",
+        "optimizer_fresh": true,
+        "status": "PASSED"
+      },
+      "critics": {
+        "initialisation_seed": 45,
+        "reference_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "initial_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "optimizer_fresh": true,
+        "status": "PASSED"
+      },
+      "targets": {
+        "initialisation_seed": 45,
+        "reference_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "initial_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "optimizer_fresh": null,
+        "status": "PASSED"
+      }
+    },
+    "sac_cycles": 3,
+    "training_seconds": 0.05595019999600481,
+    "pretraining": {
+      "schema": "bipedalwalker-pretrain-v1",
+      "cycles": 3,
+      "alpha": 0.19982004165649414,
+      "model_sha256": {
+        "actor": "13c3a835d4bfdb3583df390ae9fa38d3ff03747d164566862bb0d4564f3dceec",
+        "critics": "f133bcdc60461a55a659f05eff10884092bd692cb58cb78b37f6b43026b982ee",
+        "targets": "ca7cee7a145d034fb1134803841245d67a6a2f549fe3d98e69bc8a7e08f38de7"
+      },
+      "file": "pretraining_001.pt",
+      "file_sha256": "841f74f4e2bcccc5c98836af5b98133ecef529674c8b69ea8bdf1f48f8f64e8b"
+    }
+  },
+  "status": "completed",
+  "started_at_utc": "2026-12-05T01:45:21.292325+00:00",
+  "attempt_execution": {
+    "timeout_seconds": null,
+    "elapsed_seconds": 8.997765799998888,
+    "deadline_overrun_seconds": null,
+    "timeout_phase": null,
+    "progress_by_phase": {
+      "offline_training": {
+        "environment_transitions": 0,
+        "completed_episodes": 0,
+        "episode_rewards": [],
+        "partial_episode_reward": null,
+        "partial_episode_transitions": 0,
+        "episodes": [],
+        "scheduled_policy_updates": 0,
+        "attempted_policy_updates": 0,
+        "skipped_policy_updates": 0,
+        "optimizer_updates": {
+          "critic": 3,
+          "actor": 3,
+          "temperature": 3
+        }
+      }
+    }
+  },
+  "metrics": {
+    "nominal_mean": -90.56810005290899,
+    "final_shifted_mean": -5.3365493604331276,
+    "training_seconds": 0.05595019999600481,
+    "evaluation_seconds": 8.785870499996236,
+    "training_transitions": 0,
+    "evaluation_transitions": 20648,
+    "actor_steps": 3,
+    "critic_steps": 3,
+    "temperature_steps": 3,
+    "sac_cycles": 3
+  },
+  "finished_at_utc": "2026-12-05T01:45:30.290095+00:00",
+  "export_status": "saved"
+}

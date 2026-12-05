@@ -1,0 +1,1123 @@
+{
+  "batch_id": "20261205T013639396035Z-a29123da5ccf",
+  "timing_schema_version": "cartpole-training-timing-v1",
+  "training_timing_mode": "cpu_wall",
+  "batch_started_at_utc": "2026-12-05T01:36:39.396035+00:00",
+  "requested_runs": 1,
+  "timeout_seconds": null,
+  "repetition_note": "Controlled training seeds with fixed initial model parameters.",
+  "protocol_version": "cartpole-phase2-v1",
+  "measurement_schema_version": "cartpole-counters-v1",
+  "execution_environment": {
+    "software_versions": {
+      "python": "3.15.0",
+      "pytorch": "2.15.0+cpu",
+      "gymnasium": "1.4.0",
+      "numpy": "2.5.4"
+    },
+    "device": "cpu",
+    "device_name": null,
+    "cuda": null,
+    "cudnn": null,
+    "deterministic_algorithms": false,
+    "deterministic_warn_only": false,
+    "cudnn_deterministic": false,
+    "cudnn_benchmark": false,
+    "torch_threads": 8,
+    "torch_interop_threads": 8,
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "CUBLAS_WORKSPACE_CONFIG": null
+    }
+  },
+  "git": {
+    "commit": "bc8ef6f60f455f58299898b638ffa4fb3007994a",
+    "working_tree_status": "?? .vscode/"
+  },
+  "poc": 1,
+  "run_index": 1,
+  "approach": "change_aware",
+  "configuration": {
+    "env_name": "CartPole-v1",
+    "episodes": 120,
+    "transition_budget": 760,
+    "shift_transition": 520,
+    "evaluation_transitions": [
+      600,
+      680,
+      760
+    ],
+    "change_aware": true
+  },
+  "started_at_utc": "2026-12-05T01:36:44.775560+00:00",
+  "reproducibility": {
+    "training_seed": 101,
+    "rng_seeds": {
+      "environment": 106688612038253041394883341393650974178504113637817909277246052746044276217881,
+      "exploration": 53813162001264198782659844038090993455761763569267987590562884537557443320009,
+      "online_replay": 9731018272320868400445954854292413791547910971808432776787935147012187009376,
+      "scheduler": 69847685580752089191502041966175610009426807861887545446082831854266693072622
+    },
+    "evaluation_seeds": [],
+    "stochastic_torch_training": false,
+    "models": {
+      "policy": {
+        "initialisation_seed": 42,
+        "reference_sha256": "c6a70cb9ad2d06b87911bb67c3738b8fad2c7ba0748a30f74f82d42ba8401187",
+        "initial_sha256": "c6a70cb9ad2d06b87911bb67c3738b8fad2c7ba0748a30f74f82d42ba8401187",
+        "optimizer_fresh": true,
+        "status": "PASSED"
+      },
+      "target": {
+        "initialisation_seed": 42,
+        "reference_sha256": "c6a70cb9ad2d06b87911bb67c3738b8fad2c7ba0748a30f74f82d42ba8401187",
+        "initial_sha256": "c6a70cb9ad2d06b87911bb67c3738b8fad2c7ba0748a30f74f82d42ba8401187",
+        "optimizer_fresh": null,
+        "status": "PASSED"
+      },
+      "predictor": {
+        "initialisation_seed": 43,
+        "reference_sha256": "68d551476814d321af1ce0377614dd3ea3ab42db8db6964cec4a11ebfe5c3c43",
+        "initial_sha256": "68d551476814d321af1ce0377614dd3ea3ab42db8db6964cec4a11ebfe5c3c43",
+        "optimizer_fresh": true,
+        "status": "PASSED"
+      }
+    },
+    "poc1_adaptation": {
+      "schema": "cartpole-poc1-recovery-v1",
+      "evaluation_seeds": [
+        2001,
+        2002,
+        2003,
+        2004,
+        2005,
+        2006,
+        2007,
+        2008,
+        2009,
+        2010
+      ],
+      "checkpoints": [
+        {
+          "episode": 22,
+          "training_transitions": 520,
+          "shifted": false,
+          "status": "completed",
+          "role": "nominal_baseline",
+          "returns": [
+            179.0,
+            34.0,
+            35.0,
+            39.0,
+            34.0,
+            73.0,
+            25.0,
+            33.0,
+            48.0,
+            79.0
+          ],
+          "mean_return": 57.9,
+          "evaluation_seconds": 0.0795195000100648
+        },
+        {
+          "episode": 22,
+          "training_transitions": 520,
+          "shifted": true,
+          "status": "completed",
+          "role": "immediate_shifted",
+          "returns": [
+            75.0,
+            68.0,
+            35.0,
+            39.0,
+            35.0,
+            65.0,
+            59.0,
+            70.0,
+            41.0,
+            120.0
+          ],
+          "mean_return": 60.7,
+          "evaluation_seconds": 0.08858209999743849
+        },
+        {
+          "episode": 25,
+          "training_transitions": 600,
+          "shifted": true,
+          "status": "completed",
+          "role": "post_shift",
+          "returns": [
+            59.0,
+            64.0,
+            75.0,
+            43.0,
+            74.0,
+            51.0,
+            51.0,
+            67.0,
+            42.0,
+            50.0
+          ],
+          "mean_return": 57.6,
+          "evaluation_seconds": 0.07847100000071805
+        },
+        {
+          "episode": 30,
+          "training_transitions": 680,
+          "shifted": true,
+          "status": "completed",
+          "role": "post_shift",
+          "returns": [
+            51.0,
+            47.0,
+            45.0,
+            39.0,
+            42.0,
+            54.0,
+            35.0,
+            41.0,
+            39.0,
+            49.0
+          ],
+          "mean_return": 44.2,
+          "evaluation_seconds": 0.06671159999677911
+        },
+        {
+          "episode": 31,
+          "training_transitions": 760,
+          "shifted": true,
+          "status": "completed",
+          "role": "post_shift",
+          "returns": [
+            143.0,
+            127.0,
+            132.0,
+            138.0,
+            129.0,
+            110.0,
+            112.0,
+            127.0,
+            98.0,
+            119.0
+          ],
+          "mean_return": 123.5,
+          "evaluation_seconds": 0.16467840000404976
+        }
+      ],
+      "shift": {
+        "before_episode": 23,
+        "training_transitions_before_shift": 520
+      },
+      "indicators": {
+        "warmup_transitions": 500,
+        "threshold": 0.08,
+        "eligible_pre_shift_transitions": 20,
+        "pre_shift_triggers": 0,
+        "first_post_shift_trigger": {
+          "episode": 23,
+          "training_transition": 523
+        }
+      }
+    }
+  },
+  "individual_verification": {
+    "status": "PASSED"
+  },
+  "cross_run_verification": {
+    "status": "PASSED",
+    "reason": "Matched online initialization and seed assignments",
+    "counterpart_poc": 1,
+    "counterpart_approach": "fixed_frequency",
+    "counterpart_batch": "20261205T013639396035Z-a29123da5ccf"
+  },
+  "metrics": {
+    "training_rewards": [
+      23.0,
+      30.0,
+      19.0,
+      29.0,
+      12.0,
+      19.0,
+      12.0,
+      13.0,
+      16.0,
+      15.0,
+      22.0,
+      35.0,
+      19.0,
+      21.0,
+      30.0,
+      18.0,
+      13.0,
+      42.0,
+      50.0,
+      9.0,
+      29.0,
+      43.0,
+      12.0,
+      20.0,
+      35.0,
+      20.0,
+      17.0,
+      23.0,
+      16.0,
+      14.0,
+      31.0
+    ],
+    "last_10_training_average": 23.1,
+    "policy_updates": 515
+  },
+  "measurements": {
+    "dataset_transitions": 0,
+    "online_transitions": 760,
+    "evaluation_transitions": 3439,
+    "total_transitions": 4199,
+    "completed_episodes": 81,
+    "scheduled_policy_updates": 578,
+    "attempted_policy_updates": 578,
+    "skipped_policy_updates": 63,
+    "dqn_steps": 515,
+    "offline_dqn_steps": 0,
+    "online_dqn_steps": 515,
+    "predictor_steps": 760,
+    "cumulative_training_return": 707.0,
+    "online_dqn_steps_per_transition": 0.6776315789473685
+  },
+  "training_timing": {
+    "mode": "cpu_wall",
+    "availability": "measured",
+    "unit": "seconds",
+    "clock_domain": "host_monotonic",
+    "segments": {
+      "online_training": {
+        "start_offset_seconds": 0.0050205000006826594,
+        "status": "complete",
+        "components": {
+          "predictor_inference": {
+            "seconds": 0.24658499992801808,
+            "samples": 760
+          },
+          "predictor_training": {
+            "seconds": 1.1555232000537217,
+            "samples": 760
+          },
+          "dqn": {
+            "seconds": 1.3476923997950507,
+            "samples": 515
+          }
+        },
+        "evaluation_seconds": 0.4779626000090502,
+        "end_offset_seconds": 3.394245300005423
+      }
+    }
+  },
+  "training_timing_metrics": {
+    "offline_training_seconds": null,
+    "online_training_seconds": 2.91126219999569,
+    "training_seconds": 2.91126219999569,
+    "offline_dqn_seconds": null,
+    "online_dqn_seconds": 1.3476923997950507,
+    "mean_offline_dqn_step_seconds": null,
+    "mean_online_dqn_step_seconds": 0.002616878446203982,
+    "predictor_inference_seconds": 0.24658499992801808,
+    "predictor_training_seconds": 1.1555232000537217,
+    "mean_predictor_step_seconds": 0.0015204252632285812,
+    "online_seconds_per_transition": 0.0038306081578890656,
+    "predictor_wall_fraction": 0.4816152251706547
+  },
+  "recovery": {
+    "status": "not_observably_degraded",
+    "threshold": 52.11,
+    "confirmation_episode": null,
+    "episodes_since_shift": null,
+    "transitions_since_shift": null
+  },
+  "status": "completed",
+  "attempt_execution": {
+    "timeout_seconds": null,
+    "elapsed_seconds": 3.395982100002584,
+    "deadline_overrun_seconds": null,
+    "timeout_phase": null,
+    "progress_by_phase": {
+      "online_training": {
+        "environment_transitions": 760,
+        "completed_episodes": 31,
+        "episode_rewards": [
+          23.0,
+          30.0,
+          19.0,
+          29.0,
+          12.0,
+          19.0,
+          12.0,
+          13.0,
+          16.0,
+          15.0,
+          22.0,
+          35.0,
+          19.0,
+          21.0,
+          30.0,
+          18.0,
+          13.0,
+          42.0,
+          50.0,
+          9.0,
+          29.0,
+          43.0,
+          12.0,
+          20.0,
+          35.0,
+          20.0,
+          17.0,
+          23.0,
+          16.0,
+          14.0,
+          31.0
+        ],
+        "partial_episode_reward": 53.0,
+        "partial_episode_transitions": 53,
+        "episodes": [
+          {
+            "phase": "online_training",
+            "episode_index": 1,
+            "length": 23,
+            "return": 23.0,
+            "phase_transition_end": 23,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 2,
+            "length": 30,
+            "return": 30.0,
+            "phase_transition_end": 53,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 3,
+            "length": 19,
+            "return": 19.0,
+            "phase_transition_end": 72,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 4,
+            "length": 29,
+            "return": 29.0,
+            "phase_transition_end": 101,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 5,
+            "length": 12,
+            "return": 12.0,
+            "phase_transition_end": 113,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 6,
+            "length": 19,
+            "return": 19.0,
+            "phase_transition_end": 132,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 7,
+            "length": 12,
+            "return": 12.0,
+            "phase_transition_end": 144,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 8,
+            "length": 13,
+            "return": 13.0,
+            "phase_transition_end": 157,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 9,
+            "length": 16,
+            "return": 16.0,
+            "phase_transition_end": 173,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 10,
+            "length": 15,
+            "return": 15.0,
+            "phase_transition_end": 188,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 11,
+            "length": 22,
+            "return": 22.0,
+            "phase_transition_end": 210,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 12,
+            "length": 35,
+            "return": 35.0,
+            "phase_transition_end": 245,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 13,
+            "length": 19,
+            "return": 19.0,
+            "phase_transition_end": 264,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 14,
+            "length": 21,
+            "return": 21.0,
+            "phase_transition_end": 285,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 15,
+            "length": 30,
+            "return": 30.0,
+            "phase_transition_end": 315,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 16,
+            "length": 18,
+            "return": 18.0,
+            "phase_transition_end": 333,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 17,
+            "length": 13,
+            "return": 13.0,
+            "phase_transition_end": 346,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 18,
+            "length": 42,
+            "return": 42.0,
+            "phase_transition_end": 388,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 19,
+            "length": 50,
+            "return": 50.0,
+            "phase_transition_end": 438,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 20,
+            "length": 9,
+            "return": 9.0,
+            "phase_transition_end": 447,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 21,
+            "length": 29,
+            "return": 29.0,
+            "phase_transition_end": 476,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 22,
+            "length": 43,
+            "return": 43.0,
+            "phase_transition_end": 519,
+            "regime": "nominal"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 23,
+            "length": 12,
+            "return": 12.0,
+            "phase_transition_end": 531,
+            "regime": "mixed"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 24,
+            "length": 20,
+            "return": 20.0,
+            "phase_transition_end": 551,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 25,
+            "length": 35,
+            "return": 35.0,
+            "phase_transition_end": 586,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 26,
+            "length": 20,
+            "return": 20.0,
+            "phase_transition_end": 606,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 27,
+            "length": 17,
+            "return": 17.0,
+            "phase_transition_end": 623,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 28,
+            "length": 23,
+            "return": 23.0,
+            "phase_transition_end": 646,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 29,
+            "length": 16,
+            "return": 16.0,
+            "phase_transition_end": 662,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 30,
+            "length": 14,
+            "return": 14.0,
+            "phase_transition_end": 676,
+            "regime": "shifted"
+          },
+          {
+            "phase": "online_training",
+            "episode_index": 31,
+            "length": 31,
+            "return": 31.0,
+            "phase_transition_end": 707,
+            "regime": "shifted"
+          }
+        ],
+        "scheduled_policy_updates": 578,
+        "attempted_policy_updates": 578,
+        "skipped_policy_updates": 63,
+        "optimizer_updates": {
+          "predictor": 760,
+          "dqn": 515
+        }
+      },
+      "nominal_evaluation": {
+        "environment_transitions": 579,
+        "completed_episodes": 10,
+        "episode_rewards": [
+          179.0,
+          34.0,
+          35.0,
+          39.0,
+          34.0,
+          73.0,
+          25.0,
+          33.0,
+          48.0,
+          79.0
+        ],
+        "partial_episode_reward": null,
+        "partial_episode_transitions": 0,
+        "episodes": [
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 1,
+            "length": 179,
+            "return": 179.0,
+            "phase_transition_end": 179,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 2,
+            "length": 34,
+            "return": 34.0,
+            "phase_transition_end": 213,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 3,
+            "length": 35,
+            "return": 35.0,
+            "phase_transition_end": 248,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 4,
+            "length": 39,
+            "return": 39.0,
+            "phase_transition_end": 287,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 5,
+            "length": 34,
+            "return": 34.0,
+            "phase_transition_end": 321,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 6,
+            "length": 73,
+            "return": 73.0,
+            "phase_transition_end": 394,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 7,
+            "length": 25,
+            "return": 25.0,
+            "phase_transition_end": 419,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 8,
+            "length": 33,
+            "return": 33.0,
+            "phase_transition_end": 452,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 9,
+            "length": 48,
+            "return": 48.0,
+            "phase_transition_end": 500,
+            "regime": "nominal"
+          },
+          {
+            "phase": "nominal_evaluation",
+            "episode_index": 10,
+            "length": 79,
+            "return": 79.0,
+            "phase_transition_end": 579,
+            "regime": "nominal"
+          }
+        ],
+        "scheduled_policy_updates": 0,
+        "attempted_policy_updates": 0,
+        "skipped_policy_updates": 0,
+        "optimizer_updates": {}
+      },
+      "shifted_evaluation": {
+        "environment_transitions": 2860,
+        "completed_episodes": 40,
+        "episode_rewards": [
+          75.0,
+          68.0,
+          35.0,
+          39.0,
+          35.0,
+          65.0,
+          59.0,
+          70.0,
+          41.0,
+          120.0,
+          59.0,
+          64.0,
+          75.0,
+          43.0,
+          74.0,
+          51.0,
+          51.0,
+          67.0,
+          42.0,
+          50.0,
+          51.0,
+          47.0,
+          45.0,
+          39.0,
+          42.0,
+          54.0,
+          35.0,
+          41.0,
+          39.0,
+          49.0,
+          143.0,
+          127.0,
+          132.0,
+          138.0,
+          129.0,
+          110.0,
+          112.0,
+          127.0,
+          98.0,
+          119.0
+        ],
+        "partial_episode_reward": null,
+        "partial_episode_transitions": 0,
+        "episodes": [
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 1,
+            "length": 75,
+            "return": 75.0,
+            "phase_transition_end": 75,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 2,
+            "length": 68,
+            "return": 68.0,
+            "phase_transition_end": 143,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 3,
+            "length": 35,
+            "return": 35.0,
+            "phase_transition_end": 178,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 4,
+            "length": 39,
+            "return": 39.0,
+            "phase_transition_end": 217,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 5,
+            "length": 35,
+            "return": 35.0,
+            "phase_transition_end": 252,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 6,
+            "length": 65,
+            "return": 65.0,
+            "phase_transition_end": 317,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 7,
+            "length": 59,
+            "return": 59.0,
+            "phase_transition_end": 376,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 8,
+            "length": 70,
+            "return": 70.0,
+            "phase_transition_end": 446,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 9,
+            "length": 41,
+            "return": 41.0,
+            "phase_transition_end": 487,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 10,
+            "length": 120,
+            "return": 120.0,
+            "phase_transition_end": 607,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 11,
+            "length": 59,
+            "return": 59.0,
+            "phase_transition_end": 666,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 12,
+            "length": 64,
+            "return": 64.0,
+            "phase_transition_end": 730,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 13,
+            "length": 75,
+            "return": 75.0,
+            "phase_transition_end": 805,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 14,
+            "length": 43,
+            "return": 43.0,
+            "phase_transition_end": 848,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 15,
+            "length": 74,
+            "return": 74.0,
+            "phase_transition_end": 922,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 16,
+            "length": 51,
+            "return": 51.0,
+            "phase_transition_end": 973,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 17,
+            "length": 51,
+            "return": 51.0,
+            "phase_transition_end": 1024,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 18,
+            "length": 67,
+            "return": 67.0,
+            "phase_transition_end": 1091,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 19,
+            "length": 42,
+            "return": 42.0,
+            "phase_transition_end": 1133,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 20,
+            "length": 50,
+            "return": 50.0,
+            "phase_transition_end": 1183,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 21,
+            "length": 51,
+            "return": 51.0,
+            "phase_transition_end": 1234,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 22,
+            "length": 47,
+            "return": 47.0,
+            "phase_transition_end": 1281,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 23,
+            "length": 45,
+            "return": 45.0,
+            "phase_transition_end": 1326,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 24,
+            "length": 39,
+            "return": 39.0,
+            "phase_transition_end": 1365,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 25,
+            "length": 42,
+            "return": 42.0,
+            "phase_transition_end": 1407,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 26,
+            "length": 54,
+            "return": 54.0,
+            "phase_transition_end": 1461,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 27,
+            "length": 35,
+            "return": 35.0,
+            "phase_transition_end": 1496,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 28,
+            "length": 41,
+            "return": 41.0,
+            "phase_transition_end": 1537,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 29,
+            "length": 39,
+            "return": 39.0,
+            "phase_transition_end": 1576,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 30,
+            "length": 49,
+            "return": 49.0,
+            "phase_transition_end": 1625,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 31,
+            "length": 143,
+            "return": 143.0,
+            "phase_transition_end": 1768,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 32,
+            "length": 127,
+            "return": 127.0,
+            "phase_transition_end": 1895,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 33,
+            "length": 132,
+            "return": 132.0,
+            "phase_transition_end": 2027,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 34,
+            "length": 138,
+            "return": 138.0,
+            "phase_transition_end": 2165,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 35,
+            "length": 129,
+            "return": 129.0,
+            "phase_transition_end": 2294,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 36,
+            "length": 110,
+            "return": 110.0,
+            "phase_transition_end": 2404,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 37,
+            "length": 112,
+            "return": 112.0,
+            "phase_transition_end": 2516,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 38,
+            "length": 127,
+            "return": 127.0,
+            "phase_transition_end": 2643,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 39,
+            "length": 98,
+            "return": 98.0,
+            "phase_transition_end": 2741,
+            "regime": "shifted"
+          },
+          {
+            "phase": "shifted_evaluation",
+            "episode_index": 40,
+            "length": 119,
+            "return": 119.0,
+            "phase_transition_end": 2860,
+            "regime": "shifted"
+          }
+        ],
+        "scheduled_policy_updates": 0,
+        "attempted_policy_updates": 0,
+        "skipped_policy_updates": 0,
+        "optimizer_updates": {}
+      }
+    },
+    "termination_reason": "Configured budget completed"
+  },
+  "finished_at_utc": "2026-12-05T01:36:48.173078+00:00",
+  "export_status": "saved"
+}

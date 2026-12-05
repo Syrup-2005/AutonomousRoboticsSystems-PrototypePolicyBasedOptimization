@@ -1,0 +1,467 @@
+{
+  "batch_id": "20261205T014139922002Z-39569ecb2b31",
+  "training_timing_mode": "cpu_wall",
+  "batch_started_at_utc": "2026-12-05T01:41:39.922002+00:00",
+  "requested_runs": 1,
+  "timeout_seconds": null,
+  "protocol_version": "bipedalwalker-hybrid-v1",
+  "execution_environment": {
+    "software_versions": {
+      "python": "3.15.0",
+      "pytorch": "2.15.0+cpu",
+      "gymnasium": "1.4.0",
+      "numpy": "2.5.4"
+    },
+    "device": "cpu",
+    "device_name": null,
+    "cuda": null,
+    "cudnn": null,
+    "deterministic_algorithms": false,
+    "deterministic_warn_only": false,
+    "cudnn_deterministic": false,
+    "cudnn_benchmark": false,
+    "torch_threads": 8,
+    "torch_interop_threads": 8,
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "CUBLAS_WORKSPACE_CONFIG": null
+    }
+  },
+  "git": {
+    "commit": "bc8ef6f60f455f58299898b638ffa4fb3007994a",
+    "working_tree_status": "?? .vscode/"
+  },
+  "environment_id": "BipedalWalker-v3",
+  "hardcore": false,
+  "schema": "bipedalwalker-hybrid-v1",
+  "poc": 6,
+  "run_index": 1,
+  "approach": "hybrid",
+  "configuration": {
+    "width": 256,
+    "batch_size": 256,
+    "lr": 0.0003,
+    "gamma": 0.99,
+    "tau": 0.005,
+    "action_scale": 0.7,
+    "eval_seeds": [
+      2001,
+      2002,
+      2003,
+      2004,
+      2005,
+      2006,
+      2007,
+      2008,
+      2009,
+      2010
+    ],
+    "offline_updates": 3,
+    "dataset_path": "<PROJECT_ROOT>\\datasets\\bipedalwalker\\nominal-mixture-v1-50000.npz",
+    "steps": 12,
+    "shift_step": 6,
+    "eval_interval": 3,
+    "pretraining_batch": "<PROJECT_ROOT>\\results\\bipedalwalker\\poc5\\20261205T013753827287Z-6770bd28d1dc",
+    "replay_capacity": 100000,
+    "meaningful_return": 200.0
+  },
+  "walker": {
+    "checkpoints": [
+      {
+        "role": "pretrained_nominal",
+        "step": 0,
+        "returns": [
+          -111.25800676475046,
+          -111.58791095740162,
+          -111.35443401982775,
+          -7.324909274931997,
+          -111.21141261502635,
+          -111.41016233019764,
+          -111.39450450520962,
+          -111.2268495465396,
+          -7.338958571606781,
+          -111.23442472249735
+        ],
+        "lengths": [
+          178,
+          179,
+          187,
+          1600,
+          178,
+          179,
+          186,
+          183,
+          1600,
+          179
+        ],
+        "transitions": 4649,
+        "status": "completed",
+        "seconds": 2.4350201999914134
+      },
+      {
+        "role": "pretrained_shifted",
+        "step": 0,
+        "returns": [
+          -5.360446353064617,
+          -5.327953025087481,
+          -5.20771811529994,
+          -5.344323597091716,
+          -5.295270233560586,
+          -5.353596513828961,
+          -5.410409125528531,
+          -5.377162552438676,
+          -5.3743121255829465,
+          -5.330581235932186
+        ],
+        "lengths": [
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600
+        ],
+        "transitions": 16000,
+        "status": "completed",
+        "seconds": 6.97391929999867
+      },
+      {
+        "role": "nominal_midpoint",
+        "step": 3,
+        "returns": [
+          -111.17731266934425,
+          -111.07143125589937,
+          -110.99242075392976,
+          -111.2583199464716,
+          -110.98649612953886,
+          -111.24192043673247,
+          -110.91813539201394,
+          -110.91333348210901,
+          -111.22795679233968,
+          -111.0106855276972
+        ],
+        "lengths": [
+          80,
+          79,
+          79,
+          81,
+          79,
+          79,
+          80,
+          79,
+          81,
+          79
+        ],
+        "transitions": 796,
+        "status": "completed",
+        "seconds": 0.41826279999804683
+      },
+      {
+        "role": "nominal",
+        "step": 6,
+        "returns": [
+          -111.82926755677909,
+          -111.9724381272681,
+          -111.64166833949275,
+          -111.69275569391903,
+          -111.64742738986388,
+          -111.67282465891913,
+          -111.98772142292,
+          -111.73808830906637,
+          -111.92128361831419,
+          -111.77995356358588
+        ],
+        "lengths": [
+          114,
+          111,
+          120,
+          121,
+          111,
+          109,
+          120,
+          112,
+          122,
+          111
+        ],
+        "transitions": 1151,
+        "status": "completed",
+        "seconds": 0.6258087999885902
+      },
+      {
+        "role": "immediate_shifted",
+        "step": 6,
+        "returns": [
+          -111.51063261274248,
+          -111.44517055212054,
+          -111.44557895604521,
+          -111.72116532642394,
+          -111.62871777557302,
+          -111.70563427451998,
+          -111.87316956173163,
+          -111.48510660469765,
+          -111.72594620613381,
+          -111.78829690627754
+        ],
+        "lengths": [
+          125,
+          119,
+          87,
+          130,
+          121,
+          117,
+          128,
+          122,
+          131,
+          121
+        ],
+        "transitions": 1201,
+        "status": "completed",
+        "seconds": 0.5682620000006864
+      },
+      {
+        "role": "post_shift",
+        "step": 9,
+        "returns": [
+          -6.247065200819634,
+          -7.27386254479643,
+          -7.724922875640914,
+          0.3833305627340451,
+          -7.200168119743466,
+          -7.387221737182699,
+          -6.364299029693939,
+          -7.013654077425599,
+          0.5539630156126805,
+          -7.1906369753414765
+        ],
+        "lengths": [
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600
+        ],
+        "transitions": 16000,
+        "status": "completed",
+        "seconds": 7.102298800004064
+      },
+      {
+        "role": "post_shift",
+        "step": 12,
+        "returns": [
+          -1.4384282263636123,
+          -1.7535220510035288,
+          -1.4798820105497725,
+          -0.6973451346857473,
+          -0.9466897394740954,
+          -0.9049568992923014,
+          -0.9428857426391914,
+          -0.7718362127197906,
+          -4.057192740961909,
+          -0.6191225840593688
+        ],
+        "lengths": [
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600
+        ],
+        "transitions": 16000,
+        "status": "completed",
+        "seconds": 7.452085299999453
+      }
+    ],
+    "offline": {
+      "mode": "restored",
+      "fingerprints": {
+        "actor": {
+          "initialisation_seed": 44,
+          "reference_sha256": "6b72b6cb792918670966c0e32a4199c6899c7aa5d99321f0e90a01b3cf14ebd9",
+          "initial_sha256": "6b72b6cb792918670966c0e32a4199c6899c7aa5d99321f0e90a01b3cf14ebd9",
+          "optimizer_fresh": true,
+          "status": "PASSED"
+        },
+        "critics": {
+          "initialisation_seed": 45,
+          "reference_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+          "initial_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+          "optimizer_fresh": true,
+          "status": "PASSED"
+        },
+        "targets": {
+          "initialisation_seed": 45,
+          "reference_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+          "initial_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+          "optimizer_fresh": null,
+          "status": "PASSED"
+        }
+      },
+      "sac_cycles": 3,
+      "seeds": {
+        "replay": 4597108712436836171,
+        "sac_update": 4808097333768059409
+      },
+      "training_seed": 101,
+      "training_seconds": null,
+      "inherited_training_seconds": 0.0702605999977095,
+      "inherited_steps": {
+        "critic": 3,
+        "actor": 3,
+        "temperature": 3
+      },
+      "source_checkpoint": {
+        "schema": "bipedalwalker-pretrain-v1",
+        "cycles": 3,
+        "alpha": 0.19982004165649414,
+        "model_sha256": {
+          "actor": "40ad864cc3ce9f2fe3e3785d988cb92222ed7289ca7bbbc56af9cb44293da2cf",
+          "critics": "2c205dc9c1a29aeb9807bc5e31469c2e1eb84ed746d67a534fcdf26cb0e49605",
+          "targets": "cbaa62676637bfe6ef4da951575707268444b2b40222735cf716e53470298a7a"
+        },
+        "file": "pretraining_001.pt",
+        "file_sha256": "cec659720e32c19ab2c7397d1b209e782350a0b4231d6d8c83a95ad0d1e0fbcb"
+      },
+      "source_state_sha256": "4e20719a16589cf23343aa6f08b11f0011efe19981a7dc37024efb3706bfe113",
+      "checkpoint_load_seconds": 2.963019799994072,
+      "boundary": {
+        "schema": "bipedalwalker-pretrain-v1",
+        "cycles": 3,
+        "alpha": 0.19982004165649414,
+        "model_sha256": {
+          "actor": "40ad864cc3ce9f2fe3e3785d988cb92222ed7289ca7bbbc56af9cb44293da2cf",
+          "critics": "2c205dc9c1a29aeb9807bc5e31469c2e1eb84ed746d67a534fcdf26cb0e49605",
+          "targets": "cbaa62676637bfe6ef4da951575707268444b2b40222735cf716e53470298a7a"
+        },
+        "file": "pretraining_001.pt",
+        "file_sha256": "cec659720e32c19ab2c7397d1b209e782350a0b4231d6d8c83a95ad0d1e0fbcb"
+      },
+      "state_sha256": "4e20719a16589cf23343aa6f08b11f0011efe19981a7dc37024efb3706bfe113"
+    },
+    "online": {
+      "sac_cycles": 12,
+      "replay_insertions": 12,
+      "shift_step": 6,
+      "first_scaled_transition": 7,
+      "seeds": {
+        "environment": 8314475737107837486,
+        "exploration": 7531529455324941690,
+        "replay": 294782661530084650,
+        "sac_update": 8456781634551301201
+      },
+      "training_seconds": 0.2191966000100365,
+      "resident_offline": 50000,
+      "resident_online": 12,
+      "state_sha256": "427ebc21a188b1dc71428ffdc539975c2c08eeff8d2f87d54321b813dec6318e"
+    },
+    "dataset": {
+      "path": "<PROJECT_ROOT>\\datasets\\bipedalwalker\\nominal-mixture-v1-50000.npz",
+      "file_sha256": "1917097434064ab90bae20a0424763b880b1e9c5881d834ab05d7e92c06a16c8",
+      "content_sha256": "4dc173f06121d7619c713533126323dfc90db209a29588ea23c24e536c6e823e",
+      "transition_count": 50000,
+      "mixture": {
+        "heuristic": 30000,
+        "perturbed_heuristic": 15000,
+        "uniform_random": 5000
+      },
+      "packages": {
+        "gymnasium": "1.4.0",
+        "numpy": "2.5.4",
+        "box2d-py": "2.3.8"
+      },
+      "seeds": {
+        "terrain_first": 3001,
+        "perturbation": 4001,
+        "uniform_random": 4002
+      }
+    }
+  },
+  "status": "completed",
+  "started_at_utc": "2026-12-05T01:41:40.181717+00:00",
+  "attempt_execution": {
+    "timeout_seconds": null,
+    "elapsed_seconds": 28.920883799990406,
+    "deadline_overrun_seconds": null,
+    "timeout_phase": null,
+    "progress_by_phase": {
+      "online_training": {
+        "environment_transitions": 12,
+        "completed_episodes": 0,
+        "episode_rewards": [],
+        "partial_episode_reward": -0.8528089486062527,
+        "partial_episode_transitions": 12,
+        "episodes": [],
+        "scheduled_policy_updates": 0,
+        "attempted_policy_updates": 0,
+        "skipped_policy_updates": 0,
+        "optimizer_updates": {
+          "critic": 12,
+          "actor": 12,
+          "temperature": 12
+        }
+      }
+    }
+  },
+  "recovery": {
+    "nominal_mean": -111.78834286801285,
+    "immediate_shifted_mean": -111.63294187762658,
+    "threshold": -122.96717715481414,
+    "meaningful_nominal": false,
+    "status": "not_observably_degraded",
+    "recovery_transitions": null
+  },
+  "metrics": {
+    "pretrained_nominal_mean": -90.53415733079892,
+    "pretrained_shifted_mean": -5.338177287741564,
+    "nominal_mean": -111.78834286801285,
+    "immediate_shifted_mean": -111.63294187762658,
+    "recovery_transitions": null,
+    "final_shifted_mean": -1.3611861341749318,
+    "offline_training_seconds": null,
+    "online_training_seconds": 0.2191966000100365,
+    "training_seconds": 0.2191966000100365,
+    "checkpoint_load_seconds": 2.963019799994072,
+    "evaluation_seconds": 25.575657199980924,
+    "evaluation_transitions": 55797,
+    "offline_sac_cycles": 3,
+    "inherited_sac_cycles": 3,
+    "online_sac_cycles": 12,
+    "sac_cycles": 15,
+    "executed_sac_cycles": 12,
+    "offline_training_transitions": 0,
+    "offline_actor_steps": 3,
+    "offline_critic_steps": 3,
+    "offline_temperature_steps": 3,
+    "online_training_transitions": 12,
+    "online_actor_steps": 12,
+    "online_critic_steps": 12,
+    "online_temperature_steps": 12,
+    "training_transitions": 12,
+    "inherited_actor_steps": 3,
+    "actor_steps": 15,
+    "executed_actor_steps": 12,
+    "inherited_critic_steps": 3,
+    "critic_steps": 15,
+    "executed_critic_steps": 12,
+    "inherited_temperature_steps": 3,
+    "temperature_steps": 15,
+    "executed_temperature_steps": 12
+  },
+  "finished_at_utc": "2026-12-05T01:42:09.102603+00:00",
+  "export_status": "saved"
+}

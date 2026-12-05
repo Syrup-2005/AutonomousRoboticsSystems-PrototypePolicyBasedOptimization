@@ -1,0 +1,296 @@
+{
+  "batch_id": "20261205T013711872878Z-bf369b9dd1bb",
+  "training_timing_mode": "cpu_wall",
+  "batch_started_at_utc": "2026-12-05T01:37:11.872878+00:00",
+  "requested_runs": 1,
+  "timeout_seconds": null,
+  "protocol_version": "bipedalwalker-online-v1",
+  "execution_environment": {
+    "software_versions": {
+      "python": "3.15.0",
+      "pytorch": "2.15.0+cpu",
+      "gymnasium": "1.4.0",
+      "numpy": "2.5.4"
+    },
+    "device": "cpu",
+    "device_name": null,
+    "cuda": null,
+    "cudnn": null,
+    "deterministic_algorithms": false,
+    "deterministic_warn_only": false,
+    "cudnn_deterministic": false,
+    "cudnn_benchmark": false,
+    "torch_threads": 8,
+    "torch_interop_threads": 8,
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "CUBLAS_WORKSPACE_CONFIG": null
+    }
+  },
+  "git": {
+    "commit": "bc8ef6f60f455f58299898b638ffa4fb3007994a",
+    "working_tree_status": "?? .vscode/"
+  },
+  "environment_id": "BipedalWalker-v3",
+  "hardcore": false,
+  "schema": "bipedalwalker-online-v1",
+  "poc": 4,
+  "run_index": 1,
+  "approach": "fixed_frequency",
+  "configuration": {
+    "steps": 320,
+    "shift_step": 280,
+    "eval_interval": 20,
+    "warmup": 256,
+    "width": 256,
+    "batch_size": 256,
+    "lr": 0.0003,
+    "gamma": 0.99,
+    "tau": 0.005,
+    "action_scale": 0.7,
+    "eval_seeds": [
+      2001,
+      2002,
+      2003,
+      2004,
+      2005,
+      2006,
+      2007,
+      2008,
+      2009,
+      2010
+    ],
+    "detector_quantile": 0.95,
+    "scale_floor": 0.01,
+    "meaningful_return": 200.0
+  },
+  "walker": {
+    "training_seed": 101,
+    "seeds": {
+      "environment": 2486176638046981707,
+      "warmup": 8474756258988540638,
+      "exploration": 545127038686287029,
+      "replay": 669273632892944063,
+      "sac_update": 1669245759296850392,
+      "scheduler": 2229093506086168084
+    },
+    "fingerprints": {
+      "actor": {
+        "initialisation_seed": 44,
+        "reference_sha256": "6b72b6cb792918670966c0e32a4199c6899c7aa5d99321f0e90a01b3cf14ebd9",
+        "initial_sha256": "6b72b6cb792918670966c0e32a4199c6899c7aa5d99321f0e90a01b3cf14ebd9",
+        "optimizer_fresh": true,
+        "status": "PASSED"
+      },
+      "critics": {
+        "initialisation_seed": 45,
+        "reference_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "initial_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "optimizer_fresh": true,
+        "status": "PASSED"
+      },
+      "targets": {
+        "initialisation_seed": 45,
+        "reference_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "initial_sha256": "367febcc4c99850c79d10c209dfde5cea589d1a2f18949cbb884c4bcdb8b2742",
+        "optimizer_fresh": null,
+        "status": "PASSED"
+      }
+    },
+    "checkpoints": [
+      {
+        "role": "nominal",
+        "step": 280,
+        "returns": [
+          -112.36966587346978,
+          -112.21605782723054,
+          -112.20420942874625,
+          -100.10887751192786,
+          -112.0545181427151,
+          -112.25092256814241,
+          -100.66433142055757,
+          -112.02155967941508,
+          -100.093578101194,
+          -112.00992678827606
+        ],
+        "lengths": [
+          165,
+          146,
+          137,
+          205,
+          149,
+          136,
+          353,
+          153,
+          184,
+          148
+        ],
+        "transitions": 1776,
+        "status": "completed",
+        "seconds": 1.1155298999947263
+      },
+      {
+        "role": "immediate_shifted",
+        "step": 280,
+        "returns": [
+          -112.13817021739669,
+          -112.05236579477787,
+          -112.054752510041,
+          -99.91133626014926,
+          -111.92307889834046,
+          -111.91460750438273,
+          -112.43852551968303,
+          -111.9833793125581,
+          -99.88225042479462,
+          -112.17175483354367
+        ],
+        "lengths": [
+          168,
+          151,
+          130,
+          187,
+          156,
+          143,
+          282,
+          162,
+          181,
+          155
+        ],
+        "transitions": 1715,
+        "status": "completed",
+        "seconds": 1.2770934000000125
+      },
+      {
+        "role": "post_shift",
+        "step": 300,
+        "returns": [
+          -9.353807503415737,
+          -9.130061666539405,
+          -8.088203276623972,
+          -10.442578936228529,
+          -9.182722378754988,
+          -10.32046462467406,
+          -9.413660135993268,
+          -9.316877870936878,
+          -10.596491039730608,
+          -9.123515518615022
+        ],
+        "lengths": [
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600,
+          1600
+        ],
+        "transitions": 16000,
+        "status": "completed",
+        "seconds": 11.200746200003778
+      },
+      {
+        "role": "post_shift",
+        "step": 320,
+        "returns": [
+          -1.4744256158010103,
+          -117.39718641154468,
+          -1.3956597871147096,
+          -1.2899675678927451,
+          -1.271375322365202,
+          -114.45157428830862,
+          -1.2795122761745006,
+          -0.6037560732802376,
+          -1.3295812467113137,
+          -0.7067145413020626
+        ],
+        "lengths": [
+          1600,
+          134,
+          1600,
+          1600,
+          1600,
+          129,
+          1600,
+          1600,
+          1600,
+          1600
+        ],
+        "transitions": 13063,
+        "status": "completed",
+        "seconds": 11.626470899995184
+      }
+    ],
+    "calibration": null,
+    "shift_step": 280,
+    "pre_shift_triggers": 0,
+    "eligible_pre_shift": 0,
+    "first_post_shift_trigger": null,
+    "sac_cycles": 64,
+    "episode_endings": {
+      "terminated": 0,
+      "truncated": 0
+    },
+    "warmup_sha256": "34cfccf1361cf888c33726835d5b5205b1ad476143547a6b349cd1300d164924",
+    "evaluation_seconds": 25.2198403999937,
+    "training_seconds": 1.2711215000017546,
+    "predictor_inference_seconds": null,
+    "predictor_training_seconds": null
+  },
+  "status": "completed",
+  "started_at_utc": "2026-12-05T01:37:12.109605+00:00",
+  "attempt_execution": {
+    "timeout_seconds": null,
+    "elapsed_seconds": 29.662130700002308,
+    "deadline_overrun_seconds": null,
+    "timeout_phase": null,
+    "progress_by_phase": {
+      "online_training": {
+        "environment_transitions": 320,
+        "completed_episodes": 0,
+        "episode_rewards": [],
+        "partial_episode_reward": -12.41847797925584,
+        "partial_episode_transitions": 320,
+        "episodes": [],
+        "scheduled_policy_updates": 0,
+        "attempted_policy_updates": 0,
+        "skipped_policy_updates": 0,
+        "optimizer_updates": {
+          "critic": 64,
+          "actor": 64,
+          "temperature": 64
+        }
+      }
+    }
+  },
+  "recovery": {
+    "nominal_mean": -108.59936473416747,
+    "immediate_shifted_mean": -109.64702212756674,
+    "threshold": -119.45930120758422,
+    "meaningful_nominal": false,
+    "status": "not_observably_degraded",
+    "recovery_transitions": null
+  },
+  "metrics": {
+    "nominal_mean": -108.59936473416747,
+    "immediate_shifted_mean": -109.64702212756674,
+    "recovery_transitions": null,
+    "final_shifted_mean": -24.11997531304951,
+    "training_seconds": 1.2711215000017546,
+    "training_transitions": 320,
+    "transitions_per_second": 251.7461942068939,
+    "evaluation_seconds": 25.2198403999937,
+    "predictor_seconds": null,
+    "actor_steps": 64,
+    "critic_steps": 64,
+    "temperature_steps": 64,
+    "predictor_steps": 0,
+    "sac_cycles": 64
+  },
+  "finished_at_utc": "2026-12-05T01:37:41.771733+00:00",
+  "export_status": "saved"
+}

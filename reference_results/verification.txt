@@ -1,0 +1,52 @@
+=== 7b-combined: portable subset ===
+reference_results\7b-combined\poc1\20261205T014452834025Z-6afb8bb97ed8: PASSED (saved aggregate consistency)
+run_001.json: UNVERIFIED (dataset file unavailable)
+reference_results\7b-combined\poc2\20261205T014500132300Z-2db70a8adae0: PASSED (saved aggregate consistency)
+run_001.json: UNVERIFIED (dataset file unavailable)
+reference_results\7b-combined\poc3\20261205T014500457041Z-b418142e78da: PASSED (saved aggregate consistency)
+reference_results\7b-combined\poc4\20261205T014500810246Z-ba326be91710: PASSED (PoC 4 saved evidence and aggregates)
+Run 1 change_aware / fixed_frequency: PASSED (Matched online initialization and seed assignments)
+Run 1 offline / hybrid: PASSED (Offline inputs and post-pretraining state comparison)
+Verification: UNVERIFIED
+=== 7b-combined: full verification with local dependencies ===
+<TEMP_REHYDRATED>\20261205T014452834025Z-6afb8bb97ed8: PASSED (saved aggregate consistency)
+<TEMP_REHYDRATED>\20261205T014500132300Z-2db70a8adae0: PASSED (saved aggregate consistency)
+<TEMP_REHYDRATED>\20261205T014500457041Z-b418142e78da: PASSED (saved aggregate consistency)
+<TEMP_REHYDRATED>\20261205T014500810246Z-ba326be91710: PASSED (PoC 4 saved evidence and aggregates)
+<TEMP_REHYDRATED>\20261205T014521066956Z-bbf41b3a31a6: PASSED (PoC 5 saved evidence and aggregates)
+<TEMP_REHYDRATED>\20261205T014530329530Z-9375d8f723d2: PASSED (PoC 6 saved evidence and aggregates)
+Run 1 change_aware / fixed_frequency: PASSED (Matched online initialization and seed assignments)
+Run 1 offline / hybrid: PASSED (Offline inputs and post-pretraining state comparison)
+Walker run 1 PoC 5 / PoC 6 pretraining: PASSED (20261205T014521066956Z-bbf41b3a31a6 / 20261205T014530329530Z-9375d8f723d2)
+Verification: PASSED
+Verifier exit: 0
+=== 7b-individual: portable subset ===
+reference_results\7b-individual\poc1\20261205T013639396035Z-a29123da5ccf: PASSED (saved aggregate consistency)
+run_001.json: UNVERIFIED (dataset file unavailable)
+reference_results\7b-individual\poc2\20261205T013653592208Z-2743c4ca51a2: PASSED (saved aggregate consistency)
+run_001.json: UNVERIFIED (dataset file unavailable)
+reference_results\7b-individual\poc3\20261205T013702863441Z-243c450b505a: PASSED (saved aggregate consistency)
+reference_results\7b-individual\poc4\20261205T013711872878Z-bf369b9dd1bb: PASSED (PoC 4 saved evidence and aggregates)
+Run 1 change_aware / fixed_frequency: PASSED (Matched online initialization and seed assignments)
+Run 1 offline / hybrid: PASSED (Offline inputs and post-pretraining state comparison)
+Verification: UNVERIFIED
+=== 7b-individual: full verification with local dependencies ===
+<TEMP_REHYDRATED>\20261205T013639396035Z-a29123da5ccf: PASSED (saved aggregate consistency)
+<TEMP_REHYDRATED>\20261205T013653592208Z-2743c4ca51a2: PASSED (saved aggregate consistency)
+<TEMP_REHYDRATED>\20261205T013702863441Z-243c450b505a: PASSED (saved aggregate consistency)
+<TEMP_REHYDRATED>\20261205T013711872878Z-bf369b9dd1bb: PASSED (PoC 4 saved evidence and aggregates)
+<TEMP_REHYDRATED>\20261205T013753827287Z-6770bd28d1dc: PASSED (PoC 5 saved evidence and aggregates)
+<TEMP_REHYDRATED>\20261205T013813048493Z-d539792c05a7: PASSED (PoC 6 saved evidence and aggregates)
+<TEMP_REHYDRATED>\20261205T014139922002Z-39569ecb2b31: PASSED (PoC 6 saved evidence and aggregates)
+Run 1 change_aware / fixed_frequency: PASSED (Matched online initialization and seed assignments)
+Run 1 offline / hybrid: PASSED (Offline inputs and post-pretraining state comparison)
+Walker run 1 PoC 5 / PoC 6 pretraining: PASSED (20261205T013753827287Z-6770bd28d1dc / 20261205T013813048493Z-d539792c05a7)
+Walker run 1 PoC 5 / PoC 6 pretraining: PASSED (20261205T013753827287Z-6770bd28d1dc / 20261205T014139922002Z-39569ecb2b31)
+Verification: PASSED
+Verifier exit: 0
+=== 7c-reliability: portable subset ===
+reference_results\7c-reliability\poc4\20261205T015011564730Z-daa0f5f4e621: PASSED (PoC 4 saved evidence and aggregates)
+reference_results\7c-reliability\poc4\20261205T015157349691Z-96d6f8909640: PASSED (PoC 4 saved evidence and aggregates)
+reference_results\7c-reliability\poc4\20261205T015157697969Z-d0947f632b61: PASSED (PoC 4 saved evidence and aggregates)
+Verification: PASSED
+Measurement comparison: PASSED (timing on/off counters and per-seed evaluation evidence match)

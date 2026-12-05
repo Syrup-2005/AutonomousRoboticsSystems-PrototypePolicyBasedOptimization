@@ -1,0 +1,2 @@
+run_index,training_seed,online_dqn_step_reduction,online_dqn_steps_per_transition_reduction,training_seconds_reduction,training_percent_reduction,online_seconds_per_transition_reduction
+1,101,182,0.23947368421052628,-0.8727479999797652,-66.29838786670805,-0.0011483526315523226

@@ -12,7 +12,7 @@ Change-aware policy updates for computationally efficient reinforcement learning
 - Maintain existing reproducibility, validation, documentation and research integrity safeguards. Extend them only as needed for the approved work.
 - Keep implementation plans and completion reports concise. Maintain relevant academic references and beginner-readable methodology explanations.
 - Defer optional software improvements until after coursework submission.
-- Complete the essential remaining Phase 3 measurements, then prioritise BipedalWalker PoCs 4–6, final experiments, result analysis, the conference paper and Demo 2 preparation.
+- With all six PoCs implemented, prioritise Phase 7 full-system testing, approved final experiments, result analysis, the conference paper and Demo 2 preparation.
 - Continue the GitHub recovery checkpoint workflow after verified development phases. Obtain explicit approval before committing, tagging or pushing.
 
 ## Scope and implementation
@@ -57,7 +57,7 @@ Change-aware policy updates for computationally efficient reinforcement learning
 Introduce these mechanisms in their appropriate approved development phases. Do not implement new metrics or verification functionality without prior discussion and approval.
 
 ## Execution and logging
-- Proposed CLI: python Prototype.py --poc 1 --runs 5 (likewise 2–6; optional all). These commands are not assumed implemented. Inspect existing entry point before changing it.
+- Use `python Prototype.py --poc 1 --runs 5` (likewise for PoCs 2–6). The bare command runs the historical CartPole sequence. Use `--transition-protocol` with PoC 1 for the matched interaction-budget protocol and `--verify-results` with saved batch directories for read-only checks.
 - Provide terminal summaries and automatically export individual JSON logs and aggregate CSV summaries under results/cartpole/poc1 through poc3 and results/bipedalwalker/poc4 through poc6.
 - Use unique batch identifiers or timestamps to prevent overwrites. Record configurations, seeds, metrics and failures; do not silently omit failed runs. Human-readable text logs are optional.
 - Keep datasets and generated outputs separate from source code. Discuss repository inclusion of large generated files before committing them.
@@ -182,7 +182,7 @@ These requirements apply throughout all remaining development phases and must be
 - During Phases 4–6, perform targeted smoke tests, short pilots and essential correctness checks needed to verify each implementation before progressing.
 - Once all six PoCs are implemented, conduct a dedicated full-system testing and debugging phase covering integration, regressions, reproducibility, measurement integrity and software reliability across the entire prototype.
 - Prepare a consolidated testing checklist with each objective, reproducible execution command, expected behaviour, observed behaviour and pass/fail status. Include commands the project owner can independently run and verify, and leave unexecuted checks clearly marked.
-- Resolve and retest identified defects before final research experiments. Keep development and testing artifacts separate from final research evidence.
+- Resolve and retest identified defects before final research experiments. Keep development and testing artifacts separate from final research evidence. Distinguish compatibility with historical records from checks newly enforced on available evidence.
 - Begin full research experiments only after full-system testing is complete and the project owner has explicitly approved the final experimental configurations.
 - Continue the existing recovery checkpoint workflow and obtain explicit approval before committing, tagging or pushing.
 

@@ -52,10 +52,12 @@ episode 60—increasing pole mass by 3.5 times and gravity by 1.5 times
 2. ...
 
 Control Environment:
-Gymnasium CartPole-v1 (mass, center of mass, inertia)
+Gymnasium CartPole-v1 (mass and gravity)
+Gymnasium BipedalWalker-v3 (scaled motor commands, normal terrain)
 
-Learning Algorithm:
-Deep Q-Network (DQN)
+Learning Algorithms:
+Deep Q-Network (DQN) for CartPole
+Soft Actor-Critic (SAC) for BipedalWalker
 
 Short Descriptions for PROOF OF CONCEPTS:
 
@@ -73,11 +75,15 @@ PoC 3 - Hybrid Offline-Online Learning
     The agent first learns from a fixed offline dataset,
     then continues learning through online interaction.
     
+PoC 4 - Walker online SAC with fixed-frequency and change-aware updates.
+PoC 5 - Walker offline SAC from a verified nominal dataset.
+PoC 6 - Walker offline SAC pretraining followed by fixed-frequency online fine-tuning.
+
 Limitations:
 
 PoC 1 - Pure Online Learning
-    Does not account for execution runtime,
-    May take up long time to complete all steps
+    The historical episode protocol can expose approaches to different interaction counts.
+    Use the transition protocol for matched training exposure.
     
 PoC 2 - Pure Offline Learning
     Adaptability of agent may depend entirely on
@@ -101,7 +107,7 @@ EVALUATION:
     2. Number of policy updates
     3. Performance under stable dynamics
     4. Performance after environmental changes
-    5. Training time (to be implemented)
+    5. Training-only CPU wall time
 
 ---------------------------------------------======
 """
@@ -651,12 +657,12 @@ def evaluate_agent(agent, env_name="CartPole-v1", episodes=10, shifted=False, *,
 # Compares fixed-frequency and change-aware policy updates to reduce unnecessary learning updates **
 # Throttling updates during stable dynamics (skipping ~75% of updates) and boosting them during dynamic shifts can match the adaptation recovery of fixed updates with significantly fewer gradient steps?
 # At episode 60, the environment's mass and gravity are altered to create non-stationary dynamics
-# A maximum of 20,000 episodes are recorded, though it wont be fully used as the goal is to reduce the number of policy updates
+# PoC 1 keeps up to 20,000 transitions in replay. Episode and transition training budgets are separate.
 
 # Basically, it checks if throttling or boosting during environmental shifts can reduce gradient steps
 # Change CartPole's total mass, center of mass & inertia to simulate adaptability **
 # Goal is to reduce policy updates
-# Limitation is it does not account for execution time, might take a long time to complete all episodes
+# The CLI records attempt duration and measures training-only wall time when CPU timing is enabled.
 
 def evaluate_poc1_checkpoint(agent, env_name, episode, execution, adaptation, *, shifted=None, role=None):
     """Probe the current greedy policy without changing its weights or training RNG."""
@@ -1760,6 +1766,7 @@ def walker_pretraining_state(agent):
     }
 
 
+# PoC 5 - BipedalWalker offline SAC
 def run_poc5_bipedalwalker(settings, *, run_index=1, execution=None, evidence=None, checkpoint_path=None):
     execution = execution or AttemptExecution(
         training_timing_mode="cpu_wall" if device.type == "cpu" else "cuda_unavailable"
@@ -2891,7 +2898,7 @@ def parse_experiment_args(argv=None):
     parser.add_argument("--min-free-mib", type=float, default=DEFAULT_MIN_FREE_MIB,
                         metavar="MIB", help="Warn below this free space (default: 256 MiB).")
     parser.add_argument("--verify-results", type=Path, nargs="+", metavar="BATCH_DIR",
-                        help="Read-only verification of one or more Phase 2 batch directories.")
+                        help="Read-only verification of saved CartPole or Walker batches.")
     for name, option in (("steps", "steps"), ("shift_step", "shift"),
                          ("eval_interval", "eval-interval"), ("warmup", "warmup")):
         parser.add_argument(f"--walker-{option}", dest=f"walker_{name}", type=int,
@@ -2997,6 +3004,19 @@ def write_run_log(batch_dir, record):
     saved_record = {**record, "export_status": "saved"}
     contents = json.dumps(saved_record, indent=2, allow_nan=False) + "\n"
     publish_result_file(path, contents)
+
+
+def print_attempt_duration(status, attempt_observation):
+    allowance = attempt_observation["timeout_seconds"]
+    allowance_text = "Unlimited" if allowance is None else f"{allowance:g} s"
+    elapsed = attempt_observation["elapsed_seconds"]
+    duration_line = (
+        f"Attempt {status.upper()} | total execution: {elapsed:.3f} s "
+        f"| timeout allowance: {allowance_text}"
+    )
+    if status == "timeout":
+        duration_line += f" | deadline overrun: {attempt_observation['deadline_overrun_seconds']:.3f} s"
+    print(duration_line)
 
 
 def run_poc_trial(poc, settings, run_index, batch_dir, metadata, records, previous_records=()):
@@ -3166,16 +3186,7 @@ def run_poc_trial(poc, settings, run_index, batch_dir, metadata, records, previo
                 f"({m['offline_dqn_steps']} offline, {m['online_dqn_steps']} online) "
                 f"| predictor steps: {m['predictor_steps']} | online DQN steps/transition: {rate_text}"
             )
-        allowance = attempt_observation["timeout_seconds"]
-        allowance_text = "Unlimited" if allowance is None else f"{allowance:g} s"
-        elapsed = attempt_observation["elapsed_seconds"]
-        duration_line = (
-            f"Attempt {record['status'].upper()} | total execution: {elapsed:.3f} s "
-            f"| timeout allowance: {allowance_text}"
-        )
-        if record["status"] == "timeout":
-            duration_line += f" | deadline overrun: {attempt_observation['deadline_overrun_seconds']:.3f} s"
-        print(duration_line)
+        print_attempt_duration(record["status"], attempt_observation)
         if record["status"] != "completed":
             record["reproducibility"] = json.loads(
                 json.dumps(record["reproducibility"]), parse_constant=str
@@ -3347,7 +3358,7 @@ def write_batch_summary(batch_dir, records, poc, metadata):
     print(f"  Results: {batch_dir}")
 
 
-# PoC 4 uses the existing deadline, phase counters and atomic file publication.
+# Shared Walker evidence validation, batch execution and result summaries (PoCs 4–6).
 WALKER_METRICS = (
     "nominal_mean", "immediate_shifted_mean", "final_shifted_mean", "recovery_transitions",
     "training_seconds", "transitions_per_second", "evaluation_seconds", "predictor_seconds",
@@ -3378,6 +3389,36 @@ def walker_metrics(record):
     }
 
 
+def validate_walker_episode_history(progress, shift_step, *, legacy_shift_label=False):
+    """Check the saved history against the live transition counter, including its unfinished tail."""
+    if not progress:
+        return
+    total = progress["environment_transitions"]
+    partial = progress["partial_episode_transitions"]
+    episodes = progress["episodes"]
+    count = progress["completed_episodes"]
+    if any(type(value) is not int or value < 0 for value in (total, partial, count)) or count != len(episodes):
+        raise ValueError("Invalid Walker episode or transition counts")
+    end = 0
+    for index, episode in enumerate(episodes, 1):
+        length = episode["length"]
+        if type(length) is not int or length <= 0:
+            raise ValueError("Invalid Walker episode length")
+        start, end = end, end + length
+        regime = "nominal" if end <= shift_step else "shifted" if start >= shift_step else "mixed"
+        valid_regimes = {"mixed", "shifted"} if regime == "mixed" and legacy_shift_label else {regime}
+        reward = episode["return"]
+        if (episode["phase"] != "online_training" or episode["episode_index"] != index
+                or episode["phase_transition_end"] != end or episode["regime"] not in valid_regimes
+                or type(reward) not in (int, float) or not math.isfinite(reward)):
+            raise ValueError(f"Invalid Walker history at episode {index}")
+    reward = progress["partial_episode_reward"]
+    if (end + partial != total or progress["episode_rewards"] != [episode["return"] for episode in episodes]
+            or (partial and (type(reward) not in (int, float) or not math.isfinite(reward)))
+            or (not partial and reward is not None)):
+        raise ValueError("Walker episode history or partial progress does not reconcile")
+
+
 def validate_walker_record(record):
     settings, data = record["configuration"], record["walker"]
     validate_walker_settings(settings)
@@ -3390,13 +3431,10 @@ def validate_walker_record(record):
     transitions = progress.get("environment_transitions", 0)
     if not 0 <= transitions <= settings["steps"] or (completed and transitions != settings["steps"]):
         raise ValueError("PoC 4 training transition budget mismatch")
-    if progress and (
-        sum(episode["length"] for episode in progress["episodes"])
-        + progress["partial_episode_transitions"] != transitions
-        or [episode["return"] for episode in progress["episodes"]] != progress["episode_rewards"]
-        or (completed and sum(data["episode_endings"].values()) != progress["completed_episodes"])
-    ):
-        raise ValueError("PoC 4 training progress mismatch")
+    # PoC 4 has always labelled episodes by their final transition's regime.
+    validate_walker_episode_history(progress, settings["shift_step"], legacy_shift_label=True)
+    if completed and sum(data["episode_endings"].values()) != progress["completed_episodes"]:
+        raise ValueError("PoC 4 episode endings do not reconcile")
     updates = progress.get("optimizer_updates", {})
     if not updates.keys() <= {"actor", "critic", "temperature", "predictor"} or any(
         type(count) is not int or count < 0 for count in updates.values()
@@ -3442,7 +3480,8 @@ def validate_walker_record(record):
         raise ValueError("PoC 4 checkpoint schedule mismatch")
     for index, entry in enumerate(checkpoints):
         lengths = entry["lengths"]
-        if (entry["step"] > transitions or len(lengths) != len(entry["returns"])
+        if (entry["step"] > transitions or not math.isfinite(entry["seconds"]) or entry["seconds"] < 0
+                or len(lengths) != len(entry["returns"])
                 or any(type(length) is not int or length <= 0 for length in lengths)
                 or entry["transitions"] < sum(lengths)
                 or (entry["status"] == "completed" and entry["transitions"] != sum(lengths))
@@ -3599,6 +3638,7 @@ def validate_walker_offline_record(record, folder):
     for name, seed, fresh in (("actor", 44, True), ("critics", 45, True), ("targets", 45, None)):
         fingerprint = data["fingerprints"][name]
         if (fingerprint["status"] != "PASSED" or fingerprint["initialisation_seed"] != seed
+                or not is_sha256(fingerprint["initial_sha256"])
                 or fingerprint["initial_sha256"] != fingerprint["reference_sha256"]
                 or fingerprint["optimizer_fresh"] is not fresh):
             raise ValueError(f"Invalid PoC 5 initialisation evidence: {name}")
@@ -3723,6 +3763,7 @@ def validate_walker_hybrid_record(record, folder):
             or (restored and "offline_training" in attempt["progress_by_phase"])):
         raise ValueError("PoC 6 derived metrics or offline interaction counts disagree")
     steps = metrics["online_training_transitions"]
+    validate_walker_episode_history(attempt["progress_by_phase"].get("online_training", {}), settings["shift_step"])
     if not 0 <= steps <= settings["steps"] or steps != online["replay_insertions"]:
         raise ValueError("PoC 6 live interaction and replay insertion counts disagree")
     if "resident_offline" in online:
@@ -3761,8 +3802,13 @@ def validate_walker_hybrid_record(record, folder):
     if (any(not math.isfinite(t) or t < 0 for t in times) or (completed and sum(times) > elapsed + 1e-9)
             or (restored and metrics["offline_training_seconds"] is not None)):
         raise ValueError("Invalid PoC 6 timing evidence")
+    for part in (offline, online):
+        if "state_sha256" in part and not is_sha256(part["state_sha256"]):
+            raise ValueError("Malformed PoC 6 learning-state fingerprint")
     if not completed:
         return
+    if not all(is_sha256(part.get("state_sha256")) for part in (offline, online)):
+        raise ValueError("Missing PoC 6 learning-state fingerprint")
     measured = record["training_timing_mode"] == "cpu_wall"
     if (steps != settings["steps"] or len(checkpoints) != len(schedule) or "resident_offline" not in online
             or (metrics["online_training_seconds"] is not None) != measured
@@ -3778,6 +3824,7 @@ def validate_walker_hybrid_record(record, folder):
     for name, seed, fresh in (("actor", 44, True), ("critics", 45, True), ("targets", 45, None)):
         fingerprint = offline["fingerprints"][name]
         if (fingerprint["status"] != "PASSED" or fingerprint["initialisation_seed"] != seed
+                or not is_sha256(fingerprint["initial_sha256"])
                 or fingerprint["initial_sha256"] != fingerprint["reference_sha256"]
                 or fingerprint["optimizer_fresh"] is not fresh):
             raise ValueError(f"Invalid PoC 6 initialisation evidence: {name}")
@@ -3790,6 +3837,7 @@ def validate_walker_hybrid_record(record, folder):
     state = read_walker_boundary(boundary, settings["offline_updates"], folder, record["run_index"])
     if walker_learning_fingerprint(state) != offline["state_sha256"]:
         raise ValueError("PoC 6 pretraining state fingerprint mismatch")
+    return state
 
 
 def walker_summary_rows(records, requested_runs, poc=4):
@@ -3832,6 +3880,7 @@ def verify_walker_batch(folder, rows):
         raise ValueError(f"Invalid PoC {poc} batch protocol")
     records = []
     pairs = {}
+    pretraining = []
     provenance = None
     for path in sorted(folder.glob("run_*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -3843,9 +3892,9 @@ def verify_walker_batch(folder, rows):
             validate_walker_record(record)
         else:
             if poc == 5:
-                validate_walker_offline_record(record, folder)
+                state = validate_walker_offline_record(record, folder)
             else:
-                validate_walker_hybrid_record(record, folder)
+                state = validate_walker_hybrid_record(record, folder)
             if record["status"] == "completed":
                 if provenance is None:
                     dataset_path = Path(settings["dataset_path"])
@@ -3854,6 +3903,9 @@ def verify_walker_batch(folder, rows):
                     provenance = walker_dataset_provenance(dataset_path, encoded, dataset_manifest)
                 if record["walker"]["dataset"] != provenance:
                     raise ValueError(f"PoC {poc} dataset provenance mismatch")
+                pretraining.append((record, walker_learning_fingerprint(state),
+                                    {name: value["param_groups"] for name, value in state.items()
+                                     if name.endswith("_optimizer")}))
         arms = pairs.setdefault(record["run_index"], {})
         if record["approach"] in arms:
             raise ValueError(f"Duplicate PoC {poc} run")
@@ -3878,14 +3930,32 @@ def verify_walker_batch(folder, rows):
                 continue
             raise ValueError(f"PoC {poc} CSV disagrees with saved runs: {key}")
     print(f"{folder}: PASSED (PoC {poc} saved evidence and aggregates)")
+    return poc, pretraining
 
 
-def run_walker_batch(project_dir, metadata, settings, *, poc=4):
+def compare_walker_pretraining(offline, hybrid):
+    """Compare verified checkpoint contents for corresponding offline stages."""
+    left, left_hash, left_groups = offline
+    right, right_hash, right_groups = hybrid
+    a, b = left["walker"], right["walker"]
+    if (left["run_index"] != right["run_index"]
+            or left["execution_environment"] != right["execution_environment"]
+            or any(left["configuration"][key] != right["configuration"][key] for key in WALKER_OFFLINE_KEYS)
+            or any(a["dataset"][key] != b["dataset"][key] for key in ("file_sha256", "content_sha256"))):
+        return "UNVERIFIED"
+    matched = (a["training_seed"] == b["offline"]["training_seed"] and a["seeds"] == b["offline"]["seeds"]
+               and a["fingerprints"] == b["offline"]["fingerprints"]
+               and left_hash == right_hash and left_groups == right_groups)
+    return "PASSED" if matched else "FAILED"
+
+
+def run_walker_batch(project_dir, metadata, settings, *, poc=4, batch_started=None):
     schema = WALKER_SCHEMAS[poc]
     if poc == 4:
         validate_walker_settings(settings)
     folder = project_dir / "results" / "bipedalwalker" / f"poc{poc}" / metadata["batch_id"]
-    batch_started = perf_counter()
+    if batch_started is None:
+        batch_started = perf_counter()
     records = []
     code = 0
     interrupted = False
@@ -3910,8 +3980,12 @@ def run_walker_batch(project_dir, metadata, settings, *, poc=4):
                     runner = run_poc5_bipedalwalker if poc == 5 else run_poc6_bipedalwalker
                     runner(settings, run_index=index, execution=execution, evidence=record["walker"],
                            checkpoint_path=folder / f"pretraining_{index:03d}.pt")
-                record["status"] = "completed"
+                # Check the deadline using the same observation the validators see.
+                # A boundary overrun is a timeout, not a validation failure.
+                execution.start_phase("pre_export_validation")
                 record["attempt_execution"] = execution.observation()
+                execution.check(record["attempt_execution"]["elapsed_seconds"])
+                record["status"] = "completed"
                 if poc == 4:
                     record["recovery"] = walker_outcome(record["walker"]["checkpoints"], settings, True)
                     record["metrics"] = walker_metrics(record)
@@ -3967,6 +4041,7 @@ def run_walker_batch(project_dir, metadata, settings, *, poc=4):
                            f"inherited={data['inherited_sac_cycles']} | {record['recovery']['status']}")
             print(f"PoC {poc} run {index} {approach}: {record['status']} | "
                   f"nominal={data['nominal_mean']} final shifted={data['final_shifted_mean']} | {details}")
+            print_attempt_duration(record["status"], record["attempt_execution"])
             if record.get("error"):
                 print(record["error"], file=sys.stderr)
             if record["status"] != "completed" or record["export_status"] != "saved":
@@ -3976,9 +4051,9 @@ def run_walker_batch(project_dir, metadata, settings, *, poc=4):
         if interrupted:
             break
 
+    manifest = {**metadata, "schema": schema, "poc": poc, "configuration": settings,
+                "batch_wall_seconds": perf_counter() - batch_started}
     try:
-        manifest = {**metadata, "schema": schema, "poc": poc, "configuration": settings,
-                    "batch_wall_seconds": perf_counter() - batch_started}
         publish_result_file(folder / "batch.json", json.dumps(manifest, indent=2) + "\n")
         rows = walker_summary_rows(records, metadata["requested_runs"], poc)
         output = StringIO(newline="")
@@ -3992,16 +4067,15 @@ def run_walker_batch(project_dir, metadata, settings, *, poc=4):
         print(f"PoC {poc} summary export failed: {error}", file=sys.stderr)
         code = 1
     print(f"Results: {folder}")
+    print(f"Experiment summary | batch wall time: {manifest['batch_wall_seconds']:.3f} s")
     return 130 if interrupted else code
 
 
 def verify_saved_results(batch_dirs):
-    """Read Phase 2 artifacts, check existing statistics and compare matching runs.
-
-    Supply each batch directory separately. A missing artifact or counterpart
-    leaves that check UNVERIFIED. This checker never trains or rewrites results.
-    """
+    """Check saved batch evidence and compatible cross-run comparisons without rewriting results."""
     records = []
+    walker_pretraining = {5: [], 6: []}
+    supplied_walker_pocs = set()
     failed = False
     unverified = False
     for folder in batch_dirs:
@@ -4022,7 +4096,10 @@ def verify_saved_results(batch_dirs):
             if not rows:
                 raise ValueError("CSV has no summary rows")
             if rows[0].get("schema") in WALKER_SCHEMAS.values():
-                verify_walker_batch(folder, rows)
+                poc, pretraining = verify_walker_batch(folder, rows)
+                if poc in walker_pretraining:
+                    supplied_walker_pocs.add(poc)
+                    walker_pretraining[poc].extend(pretraining)
                 continue
             protocol = rows[0].get("protocol_version")
             schema = rows[0].get("measurement_schema_version")
@@ -4359,6 +4436,29 @@ def verify_saved_results(batch_dirs):
             print(f"{record['batch_id']} run {record['run_index']} {record['approach']}: "
                   "UNVERIFIED (no compatible counterpart supplied)")
             unverified = True
+    if supplied_walker_pocs == {5, 6}:
+        paired = set()
+        for i, offline in enumerate(walker_pretraining[5]):
+            for j, hybrid in enumerate(walker_pretraining[6]):
+                status = compare_walker_pretraining(offline, hybrid)
+                if status == "UNVERIFIED":
+                    continue
+                left, right = offline[0], hybrid[0]
+                print(f"Walker run {left['run_index']} PoC 5 / PoC 6 pretraining: {status} "
+                      f"({left['batch_id']} / {right['batch_id']})")
+                failed |= status == "FAILED"
+                paired.update(((5, i), (6, j)))
+        for poc, entries in walker_pretraining.items():
+            for index, (record, _, _) in enumerate(entries):
+                if (poc, index) not in paired:
+                    print(f"Walker PoC {poc} {record['batch_id']} run {record['run_index']} pretraining: "
+                          "UNVERIFIED (no compatible completed counterpart)")
+                    unverified = True
+        if not any(walker_pretraining.values()):
+            print("Walker PoC 5 / PoC 6 pretraining: UNVERIFIED (no completed attempts supplied)")
+            unverified = True
+    elif supplied_walker_pocs:
+        print("Walker cross-run pretraining comparison requires both PoC 5 and PoC 6 batches.")
     # A missing counterpart is expected when checking just one offline or hybrid batch.
     print("Verification: " + ("FAILED" if failed else "UNVERIFIED" if unverified else "PASSED"))
     return int(failed)
@@ -4454,7 +4554,7 @@ def main(argv=None):
             settings["pretraining_batch"] = str(args.pretraining_batch.resolve()) if args.pretraining_batch else None
             settings["replay_capacity"] = WALKER_HYBRID_CAPACITY
             settings["meaningful_return"] = WALKER_DEFAULTS["meaningful_return"]
-        return run_walker_batch(project_dir, walker_metadata, settings, poc=args.poc)
+        return run_walker_batch(project_dir, walker_metadata, settings, poc=args.poc, batch_started=batch_started)
 
     print(REPETITION_NOTE)
     if args.timeout is not None:

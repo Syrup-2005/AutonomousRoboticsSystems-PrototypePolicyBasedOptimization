@@ -1,0 +1,2 @@
+# Preserve the inventoried bytes and SHA-256 hashes on checkout.
+* -text
